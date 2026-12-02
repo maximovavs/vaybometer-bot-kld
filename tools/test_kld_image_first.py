@@ -441,17 +441,17 @@ def production_delivery_keys_test_channel_and_trigger_are_isolated() -> None:
         assert order_test == ["preview", "image", "text"]
         assert test_run["text_sent"] is True
 
-        old_event = os.environ.get("GITHUB_EVENT_NAME")
-        try:
-            os.environ["GITHUB_EVENT_NAME"] = "schedule"
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+        with patch.dict(os.environ, {
+            "GITHUB_EVENT_NAME": "schedule",
+            "GITHUB_EVENT_SCHEDULE": "0 16 * * *",
+            "GITHUB_RUN_ATTEMPT": "1",
+            "KLD_EVENING_SLOT_DATE": "2026-07-19",
+        }), patch("kld_evening_cycle.utc_now", return_value=datetime(2026, 7, 19, 15, tzinfo=timezone.utc)):
             scheduled, scheduled_order = _orchestrate(root, {}, production=True)
             os.environ["GITHUB_EVENT_NAME"] = "workflow_dispatch"
             dispatched, dispatched_order = _orchestrate(root, {}, production=True)
-        finally:
-            if old_event is None:
-                os.environ.pop("GITHUB_EVENT_NAME", None)
-            else:
-                os.environ["GITHUB_EVENT_NAME"] = old_event
         assert scheduled["result"] == "skipped_delivery_receipt_complete"
         assert dispatched["result"] == "skipped_delivery_receipt_complete"
         assert scheduled_order == []

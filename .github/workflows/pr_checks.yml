@@ -227,6 +227,7 @@ jobs:
           python tools/ci_offline_guard/runner.py tools/test_kld_visual_decision_policy.py
           python tools/ci_offline_guard/runner.py tools/test_kld_august_2026_visual_regression.py
           python tools/ci_offline_guard/runner.py tools/test_kld_image_first.py
+          python tools/ci_offline_guard/runner.py tools/test_kld_evening_cycle.py
           python tools/ci_offline_guard/runner.py tools/test_kld_semantic_qa_seam.py
           python tools/ci_offline_guard/runner.py tools/test_kld_visual_workflow.py
       - name: KLD semantic QA R4 regressions (offline)

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import base64
 from copy import deepcopy
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import multiprocessing
 import os
 from pathlib import Path
@@ -32,7 +32,7 @@ socket.create_connection=deny
 from kld_semantic_qa_source import canonical_sha256
 from kld_semantic_qa_wiring import select_offline_collector_injection
 from kld_visual_semantic_qa import evaluate_semantic_qa
-from test_kld_semantic_qa_r5_source import NOW, TARGET, response, stamp
+from test_kld_semantic_qa_r5_source import NOW, TARGET, fixed_clock, response, stamp
 from test_kld_semantic_qa_r5b_observer import source as observation
 
 IMAGE=base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAGUlEQVR4nGOMyqtlIAUwkaR6VMOohiGlAQAU7wFlSaaaRwAAAABJRU5ErkJggg==")
@@ -157,9 +157,26 @@ def check_visual_safety_veto():
     assert not unsafe_accepts, ("WMO 3 overcast erroneously ACCEPTs",unsafe_accepts)
     j=make(observer=lambda i:observation("cloudy"))
     assert decide(j).accepted
-    j=make(observer=lambda i:observation("cloudy",moon_visibility="visible",moon_shape="crescent"))
-    # Moon phase comes from source; never unconditionally accept visible Moon.
-    assert decide(j).decision in {"REJECT","UNKNOWN"}
+    # Moon phase comes from source (real Swiss Ephemeris), never from the image:
+    # a matching visible Moon is consistent, a conflicting one is rejected.
+    for captured, target, phase, matching, conflicting in (
+        (NOW, TARGET, "waxing_gibbous", "gibbous", "crescent"),
+        (datetime(2024,1,7,14,tzinfo=timezone.utc), "2024-01-08",
+         "waning_crescent", "crescent", "gibbous"),
+    ):
+        data=response(target)
+        data["hourly"]["weathercode"]=[3]*24
+        stamp(data, retrieved=captured, requested=target)
+        digest=data["_kld_r5_capture"]["raw_payload_sha256"]
+        for shape, expected, reason in ((matching, "ACCEPT", "observed_consistent"),
+                                        (conflicting, "REJECT", "moon_phase_conflict")):
+            j=make(data=data, date=target, expected_digest=digest, now=captured,
+                   observer=lambda i,shape=shape:observation(
+                       "cloudy",moon_visibility="visible",moon_shape=shape))
+            assert j.status=="ready_offline_injection",j
+            assert j.facts["lunar_phase"]==phase,(target,j.facts)
+            v=decide(j,date=target)
+            assert (v.decision,v.reason)==(expected,reason),(target,shape,v)
 
 
 def check_bad_observations_crash():
@@ -350,7 +367,8 @@ TESTS=[
     check_thunderstorm_vs_unresolved_windstorm,
 ]
 if __name__=="__main__":
-    for test in TESTS:
-        test();print("PASS",test.__name__,flush=True)
+    with fixed_clock():
+        for test in TESTS:
+            test();print("PASS",test.__name__,flush=True)
     assert not ATTEMPTS
     print(f"PASS R5-C1 offline source-to-observer integration: {len(TESTS)}/{len(TESTS)}; network=0")

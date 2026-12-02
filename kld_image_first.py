@@ -220,6 +220,12 @@ def run_image_first_publication(
     production = bool(production)
     production_chat_id = str(production_chat_id or "").strip()
     target_date = str(target_date or "").strip()
+    from kld_evening_cycle import active_cycle
+    cycle = active_cycle(mode)
+    if cycle is not None:
+        cycle.require_target(target_date)
+        if not production:
+            raise ValueError("KLD_EVENING_BLOCKED: production_required")
     if production:
         if not production_chat_id:
             raise ValueError("production_chat_id is required for production delivery")
@@ -312,6 +318,9 @@ def run_image_first_publication(
         _write_json(result_path, result)
         raise
 
+    if cycle is not None:
+        cycle.require_open()
+        cycle.require_text(block)
     Path(message_path).write_text(block + "\n", encoding="utf-8")
     result["preview_succeeded"] = True
     _write_json(result_path, result)
@@ -326,6 +335,8 @@ def run_image_first_publication(
         )
         print(f"KLD_IMAGE_SEND_SKIP_RECEIPT_EXISTS: {result['delivery_receipt_path']}")
     else:
+        if cycle is not None:
+            cycle.require_open()
         print(f"Running {mode} image send:", " ".join(image_cmd))
         try:
             image_process = run_process(list(image_cmd))
@@ -350,6 +361,9 @@ def run_image_first_publication(
                     error_message=f"image tool exited with {image_returncode}",
                 )
         if production and result.get("telegram_image_sent"):
+            if cycle is not None:
+                prompt = _load_json(prompt_metadata_path) or {}
+                cycle.require_metadata(prompt.get("metadata"))
             image_message_id = result.get("telegram_image_message_id")
             if isinstance(image_message_id, int) and not isinstance(image_message_id, bool) and image_message_id > 0:
                 receipt = _write_kld_delivery_receipt(
@@ -383,6 +397,9 @@ def run_image_first_publication(
         print(f"KLD_TEXT_SEND_SKIP_RECEIPT_EXISTS: {result['delivery_receipt_path']}")
         return result
 
+    if cycle is not None:
+        cycle.require_open()
+        cycle.require_text(Path(message_path).read_text(encoding="utf-8"))
     print(f"Sending {mode} extracted text after image...")
     try:
         message_ids = list(send_text(str(message_path)) or [])
@@ -392,6 +409,10 @@ def run_image_first_publication(
             text_error_type=type(exc).__name__,
             text_error_message=str(exc),
         )
+        # Diagnostics only: an incomplete text never gets a delivery receipt.
+        partial_ids = _positive_ints(getattr(exc, "kld_partial_message_ids", None) or [])
+        if partial_ids:
+            result.update(text_partial=True, telegram_text_message_ids=partial_ids)
         _write_json(result_path, result)
         raise
 

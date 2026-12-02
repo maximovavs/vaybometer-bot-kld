@@ -1,6 +1,7 @@
 """R5-A fail-closed producer Golden Set and negative mutation probes (offline)."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import json
@@ -8,6 +9,8 @@ from pathlib import Path
 import socket
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -17,8 +20,11 @@ from kld_semantic_qa_facts import FactsUnavailable, build_verified_facts
 from kld_semantic_qa_source import (CAPTURE_SCHEMA, SOURCE, LAT, LON, KLD_TZ,
     build_trusted_snapshot, canonical_sha256, _lunar_source)
 
-# Derive current/future civil dates dynamically so tests remain valid in CI.
-NOW = datetime.now(timezone.utc).replace(microsecond=0)
+# One fixed clock for every R5 fixture (R5-C1 and R5-E import these too).
+# The real date made results depend on the calendar: near a lunar phase-bin
+# boundary the source correctly fails closed. 2024-01-21 16:00 KLD: today and
+# tomorrow are both waxing gibbous, well inside the bin (Swiss Ephemeris).
+NOW = datetime(2024, 1, 21, 14, tzinfo=timezone.utc)
 TODAY = NOW.astimezone(KLD_TZ).date()
 TARGET = (TODAY + timedelta(days=1)).isoformat()
 HOURS = [f"{TARGET}T{h:02d}:00" for h in range(24)]
@@ -31,6 +37,30 @@ def no_network(*args, **kwargs):
 socket.socket.connect = no_network
 socket.socket.connect_ex = no_network
 socket.create_connection = no_network
+
+
+class _FixedDatetime(datetime):
+    """datetime whose now() is the fixture clock; all other methods unchanged."""
+    fixed_now = NOW
+
+    @classmethod
+    def now(cls, tz=None):
+        return cls.fixed_now.astimezone(tz) if tz is not None else cls.fixed_now.replace(tzinfo=None)
+
+
+@contextmanager
+def fixed_clock(now=NOW):
+    """Freeze only the wall clock seen by the R5 source and facts producers.
+
+    Validators, hashing, HMAC and Swiss Ephemeris run unmodified; only the
+    "current time" they compare captures against is the fixture's.
+    """
+    import kld_semantic_qa_facts, kld_semantic_qa_source
+    clock = type("FixedDatetime", (_FixedDatetime,), {"fixed_now": now})
+    with patch.object(kld_semantic_qa_source, "datetime", clock), \
+            patch.object(kld_semantic_qa_facts, "datetime", clock):
+        assert kld_semantic_qa_source.datetime.now(timezone.utc) == now
+        yield clock
 
 
 def response(day=TARGET):
@@ -216,7 +246,12 @@ def main():
         def existing_collector(**kw):
             fetches.append(kw)
             return deepcopy(original)
-        env={"_openmeteo_hourly_daily": existing_collector}
+        import builtins
+        clock=SimpleNamespace(datetime=_FixedDatetime, timezone=timezone)
+        def collector_import(name, *args, **kwargs):
+            return clock if name == "datetime" else builtins.__import__(name, *args, **kwargs)
+        env={"_openmeteo_hourly_daily": existing_collector,
+             "__builtins__": dict(vars(builtins), __import__=collector_import)}
         exec(compile(ast.Module(body=[f],type_ignores=[]),"weather.py","exec"),env)
         off=env["get_visibility_weather"](LAT,LON,tz="Europe/Kaliningrad",target_date=TARGET)
         assert off == original and "_kld_r5_capture" not in off, "capture changed default weather response"
@@ -224,8 +259,9 @@ def main():
             target_date=TARGET,capture_semantic_facts=True)
         assert len(fetches) == 2 and all(x["need_sun"] is False for x in fetches)
         assert "_kld_r5_capture" in captured and "_kld_r5_capture" not in original
+        assert captured["_kld_r5_capture"]["retrieved_at_utc"]==NOW.isoformat().replace("+00:00","Z")
         snap=build_trusted_snapshot(captured,target_date=TARGET,post_type="evening",
-            publication_target_date=TARGET,now_utc=datetime.now(timezone.utc))
+            publication_target_date=TARGET,now_utc=NOW)
         assert snap["weather"]["weather_main"]=="partly_cloudy"
     check("X01 actual collector capture seam",collector_stamp)
     def atomic_sidecar():
@@ -239,6 +275,10 @@ def main():
             assert not writer(str(path),response(),mode="evening",target_date=TARGET,
                               publication_target_date=TODAY.isoformat())
             assert not path.exists()
+            for hours in (-3, 3):
+                assert not writer(str(path),stamp(response(),NOW+timedelta(hours=hours)),mode="evening",
+                                  target_date=TARGET,publication_target_date=TARGET)
+                assert not path.exists()
     check("X02 atomic sidecar with invalidation",atomic_sidecar)
     def explicit_opt_in_routing():
         import ast
@@ -321,4 +361,6 @@ def _valid(kind):
     assert [d[:16] for d in snap["weather"]["observation_hours"]] == [f"{target}T{h:02d}:00" for h in range(4,11)]
     assert snap["weather"]["max_gust_ms"]<6
 
-if __name__=="__main__":main()
+if __name__=="__main__":
+    with fixed_clock():
+        main()
