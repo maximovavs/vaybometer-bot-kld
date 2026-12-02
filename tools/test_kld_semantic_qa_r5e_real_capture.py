@@ -6,6 +6,7 @@ not stubbed. Image input is a fixed PNG fixture.
 from __future__ import annotations
 
 from copy import deepcopy
+from datetime import timedelta
 import ast
 import json
 import logging
@@ -28,7 +29,7 @@ socket.create_connection = refuse
 from kld_semantic_qa_run_bridge import prepare_run_context, write_run_handoff, select_run_injection
 from kld_visual_semantic_qa import evaluate_semantic_qa
 from test_kld_semantic_qa_r5c_integration import IMAGE, cloud_response, observation
-from test_kld_semantic_qa_r5_source import TARGET, stamp
+from test_kld_semantic_qa_r5_source import NOW, TARGET, fixed_clock, stamp
 
 
 def main():
@@ -41,6 +42,18 @@ def main():
         digest=write_run_handoff(path,original,post_type="evening",
              target_date=TARGET,publication_target_date=TARGET,environment=env)
         assert digest==original["_kld_r5_capture"]["raw_payload_sha256"];count+=1
+        # The handoff producer checks freshness against its own clock: stale and
+        # future captures are refused before anything is signed.
+        for hours in (-3, 3):
+            late=stamp(cloud_response(),retrieved=NOW+timedelta(hours=hours))
+            try:
+                write_run_handoff(str(Path(tmp)/"stale.json"),late,post_type="evening",
+                     target_date=TARGET,publication_target_date=TARGET,environment=env)
+            except Exception as exc:
+                assert getattr(exc,"reason","")=="weather_source_stale_or_future",exc
+            else:raise AssertionError("stale/future capture signed")
+            assert not (Path(tmp)/"stale.json").exists()
+        count+=1
         good=select_run_injection(enabled=True,source_file=path,post_type="evening",
                  target_date=TARGET,image_observer=lambda image:observation(),environment=env)
         assert good.status=="ready_offline_injection" and good.evaluator is not None;count+=1
@@ -96,4 +109,6 @@ def main():
         assert not Path(preview_path).exists();count+=1
     print(f"PASS R5-E authenticated REAL source to image-only observer: {count}/{count}; network=0")
 
-if __name__ == "__main__":main()
+if __name__ == "__main__":
+    with fixed_clock():
+        main()

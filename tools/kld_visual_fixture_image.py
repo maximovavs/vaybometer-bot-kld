@@ -160,6 +160,8 @@ async def _send_photo(path: str, caption: str, *, chat_id_override: str = "") ->
         raise ValueError("CHANNEL_ID_TEST or --chat-id is required for --send-to-test")
 
     with open(path, "rb") as f:
+        from kld_evening_cycle import active_cycle
+        active_cycle(os.getenv("POST_MODE", "evening"))
         msg = await Bot(token=token).send_photo(chat_id=_chat_id(chat_id_raw), photo=f, caption=caption)
     message_id = getattr(msg, "message_id", None)
     print(f"Sent KLD image, message_id={message_id if message_id is not None else '?'}")
@@ -423,6 +425,10 @@ def _send_and_record(
         outcome["result"] = "generated"
         return outcome
 
+    from kld_evening_cycle import active_cycle
+    cycle = active_cycle(args.post_type)
+    if cycle is not None:
+        cycle.require_metadata(metadata)
     try:
         message_id = send_photo(image_path, _caption(args, metadata), chat_id_override=args.chat_id)
     except Exception as exc:
@@ -1312,6 +1318,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: KLD image input is invalid: {error['type']}: {error['message']}")
         return 2
 
+    from kld_evening_cycle import active_cycle
+    cycle = active_cycle(args.post_type)
+    if cycle is not None:
+        cycle.require_text(message)
+        cycle.require_metadata(payload["metadata"])
     _print_payload(payload)
     prompt_metadata: dict[str, Any] = {
         "post_type": args.post_type,

@@ -409,6 +409,7 @@ jobs:
       )
     env:
       POST_MODE: "evening"
+      GITHUB_EVENT_SCHEDULE: ${{ github.event.schedule || '' }}
       DAY_OFFSET: "1"
       ASTRO_OFFSET: "1"
       SHOW_AIR: "0"
@@ -417,6 +418,9 @@ jobs:
       DISABLE_SCHUMANN: "0"
     steps:
       - uses: actions/checkout@v4
+      - name: Anchor KLD scheduled evening cycle
+        if: github.event_name == 'schedule'
+        run: python3 kld_evening_cycle.py --github-env "$GITHUB_ENV"
       - name: Restore KLD delivery receipts
         id: kld-delivery-cache
         uses: actions/cache@v4
@@ -504,6 +508,13 @@ jobs:
                               else "<b>Test safe post</b>\n"
                           )
                           chunk = prefix + chunk
+                      if cycle is not None:
+                          try:
+                              cycle.require_open()
+                          except Exception as exc:
+                              # Keep the identity of chunks Telegram already acknowledged.
+                              exc.kld_partial_message_ids = list(message_ids)
+                              raise
                       message = await bot.send_message(
                           chat_id=int(chat_id),
                           text=chunk,
@@ -515,7 +526,13 @@ jobs:
               return message_ids
 
           print("Evening post (for tomorrow)")
+          from kld_evening_cycle import active_cycle
+          cycle = active_cycle("evening")
           wd = os.getenv("WORK_DATE")
+          if cycle is not None:
+              if wd:
+                  raise SystemExit("KLD_EVENING_BLOCKED: scheduled_date_override")
+              wd = cycle.require_open().isoformat()
           if wd:
               def _fake_today(tz=None):
                   dt = pendulum.parse(wd)
@@ -566,6 +583,10 @@ jobs:
                   image_enabled = True
               base_day = pendulum.parse(wd).in_tz("Europe/Kaliningrad") if wd else pendulum.now("Europe/Kaliningrad")
               target_date = base_day.add(days=1).to_date_string()
+              if cycle is not None:
+                  cycle.require_target(target_date)
+                  if not production_delivery:
+                      raise SystemExit("KLD_EVENING_BLOCKED: production_destination_missing")
 
               if image_enabled and send_chat:
                   semantic_enabled = os.getenv("KLD_SEMANTIC_QA_ENABLED", "").strip().lower() in ("1", "true", "yes", "on")

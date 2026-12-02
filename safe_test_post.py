@@ -1657,6 +1657,14 @@ async def main() -> None:
     if args.for_tomorrow:
         base_date = base_date.add(days=1)
 
+    from kld_evening_cycle import active_cycle
+    cycle = active_cycle(mode)
+    if cycle is not None:
+        if base_date.date() != cycle.slot_date:
+            raise SystemExit("KLD_EVENING_BLOCKED: preview_base_date_mismatch")
+        if args.send:
+            raise SystemExit("KLD_EVENING_BLOCKED: scheduled_preview_only")
+
     with _TodayPatch(base_date):
         raw_msg = build_message(
             region_name="Калининградская область",
