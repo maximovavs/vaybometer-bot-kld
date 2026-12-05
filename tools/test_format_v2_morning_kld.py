@@ -1272,9 +1272,9 @@ def kld_morning_calm_without_source_score_does_not_repeat_label() -> None:
 def kld_workflow_morning_schedule_is_earlier() -> None:
     workflow = (ROOT / ".github" / "workflows" / "daily_post_klg.yml").read_text(encoding="utf-8")
     approved = (
-        ("morning", "0 6 * * *", "evening"),
-        ("evening", "0 16 * * *", "noon_fx"),
-        ("noon_fx", "0 12 * * *", None),
+        ("morning", "50 4 * * *", "evening"),
+        ("evening", "50 13 * * *", "noon_fx"),
+        ("noon_fx", "50 9 * * *", None),
     )
     assert len(re.findall(r"(?m)^    - cron:", workflow)) == len(approved)
     for job, cron, next_job in approved:

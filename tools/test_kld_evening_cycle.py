@@ -27,7 +27,7 @@ from kld_image_first import (
 
 ENV = {
     "GITHUB_EVENT_NAME": "schedule",
-    "GITHUB_EVENT_SCHEDULE": "0 16 * * *",
+    "GITHUB_EVENT_SCHEDULE": "50 13 * * *",
     "GITHUB_RUN_ATTEMPT": "1",
     "POST_MODE": "evening",
     "WORK_DATE": "",
@@ -105,15 +105,18 @@ class TemporalTests(unittest.TestCase):
         self.assertEqual(valid.target_date, DAY)
 
     def test_boundary_and_month_year(self):
-        for day, expected in (("2026-11-30", "2026-12-01"), ("2026-12-31", "2027-01-01")):
-            c = cycle.resolve_cycle(ENV, clock(day, "16:00"))
+        for day, expected in (("2026-07-01", "2026-07-02"), ("2026-11-30", "2026-12-01"), ("2026-12-31", "2027-01-01")):
+            with self.assertRaisesRegex(cycle.CycleError, "slot_expired"):
+                cycle.resolve_cycle(ENV, clock(day, "13:49"))
+            c = cycle.resolve_cycle(ENV, clock(day, "13:50"))
             self.assertEqual(c.target_date, expected)
             c.require_open(clock(day, "23:59"))
             with self.assertRaisesRegex(cycle.CycleError, "slot_expired"):
                 c.require_open(clock(expected, "00:00"))
 
     def test_invalid_trigger_and_rerun(self):
-        for changes, reason in (({"GITHUB_EVENT_SCHEDULE": "0 6 * * *"}, "unexpected_schedule"),
+        for changes, reason in (({"GITHUB_EVENT_SCHEDULE": "50 4 * * *"}, "unexpected_schedule"),
+                                ({"GITHUB_EVENT_SCHEDULE": "0 16 * * *"}, "unexpected_schedule"),
                                 ({"GITHUB_RUN_ATTEMPT": "2"}, "scheduled_rerun"),
                                 ({"WORK_DATE": DAY}, "scheduled_date_override")):
             with self.subTest(changes=changes), self.assertRaisesRegex(cycle.CycleError, reason):
@@ -214,7 +217,7 @@ class TemporalTests(unittest.TestCase):
             self._expire()
             self.assertIsNone(cycle.active_cycle("evening"))
             self.assertTrue(self._run()["text_sent"])
-        with patch.dict(os.environ, {cycle.ANCHOR: "", "GITHUB_EVENT_SCHEDULE": "0 6 * * *"}):
+        with patch.dict(os.environ, {cycle.ANCHOR: "", "GITHUB_EVENT_SCHEDULE": "50 4 * * *"}):
             self.assertIsNone(cycle.active_cycle("morning"))
 
     def test_real_workflow_sender_stops_between_chunks(self):

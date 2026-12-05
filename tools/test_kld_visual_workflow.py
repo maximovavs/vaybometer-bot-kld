@@ -44,9 +44,9 @@ def _load_delivery_restore_module():
 def _assert_approved_daily_schedule(workflow: str) -> None:
     """Keep all scheduled triggers and their job routing consistent with KLD local time."""
     approved = (
-        ("morning", "0 6 * * *", "evening"),
-        ("evening", "0 16 * * *", "noon_fx"),
-        ("noon_fx", "0 12 * * *", None),
+        ("morning", "50 4 * * *", "evening"),
+        ("evening", "50 13 * * *", "noon_fx"),
+        ("noon_fx", "50 9 * * *", None),
     )
     _assert("exactly_three_local_crons", len(re.findall(r"(?m)^    - cron:", workflow)) == len(approved))
     for job, cron, next_job in approved:
@@ -214,7 +214,7 @@ def test_evening_waits_for_morning_without_losing_dispatch_paths() -> None:
     evening = _block(text, "  evening:", "  noon_fx:")
     _assert("evening_needs_morning", "needs: morning" in evening)
     _assert("evening_always_condition", "always() &&" in evening)
-    _assert("evening_schedule_still_allowed", "github.event.schedule == '0 16 * * *'" in evening)
+    _assert("evening_schedule_still_allowed", "github.event.schedule == '50 13 * * *'" in evening)
     _assert("evening_manual_still_allowed", "github.event.inputs.run_evening" in evening)
     _assert("evening_no_morning_gate", "github.event.inputs.run_morning" not in evening)
     print("PASS evening_waits_for_morning_without_losing_dispatch_paths")

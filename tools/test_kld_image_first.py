@@ -445,7 +445,7 @@ def production_delivery_keys_test_channel_and_trigger_are_isolated() -> None:
         from unittest.mock import patch
         with patch.dict(os.environ, {
             "GITHUB_EVENT_NAME": "schedule",
-            "GITHUB_EVENT_SCHEDULE": "0 16 * * *",
+            "GITHUB_EVENT_SCHEDULE": "50 13 * * *",
             "GITHUB_RUN_ATTEMPT": "1",
             "KLD_EVENING_SLOT_DATE": "2026-07-19",
         }), patch("kld_evening_cycle.utc_now", return_value=datetime(2026, 7, 19, 15, tzinfo=timezone.utc)):
