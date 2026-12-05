@@ -18,7 +18,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 TZ = ZoneInfo("Europe/Kaliningrad")
-SCHEDULE = "0 16 * * *"
+SCHEDULE = "50 13 * * *"
+SLOT_TIME = time(13, 50)
 ANCHOR = "KLD_EVENING_SLOT_DATE"
 TITLE = re.compile(r"<b>🌅 Калининградская область завтра \((\d{2}\.\d{2}\.\d{4})\)</b>")
 
@@ -58,7 +59,7 @@ class EveningCycle:
 
     def require_open(self, now: datetime | None = None) -> datetime:
         local = local_now(now)
-        slot = datetime.combine(self.slot_date, time(16), TZ)
+        slot = datetime.combine(self.slot_date, SLOT_TIME, TZ)
         if local < slot:
             raise CycleError("before_slot")
         if local.date() != self.slot_date:
@@ -95,7 +96,7 @@ def resolve_cycle(env: Mapping[str, str], now: datetime | None = None) -> Evenin
     if env.get(ANCHOR):
         raise CycleError("anchor_already_set")
     local = local_now(now)
-    slot_day = local.date() if local.hour >= 16 else local.date() - timedelta(days=1)
+    slot_day = local.date() if local.time() >= SLOT_TIME else local.date() - timedelta(days=1)
     cycle = EveningCycle(slot_day)
     cycle.require_open(local)
     return cycle
