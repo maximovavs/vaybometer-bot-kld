@@ -4,6 +4,7 @@ import base64
 import hashlib
 import io
 import json
+import math
 import re
 from pathlib import Path
 from typing import Any, Mapping
@@ -16,6 +17,10 @@ ASSET_ROOT = ROOT / "assets" / "fallback" / "kld"
 MANIFEST_PATH = ASSET_ROOT / "manifest.json"
 OUTPUT_SIZE = (1080, 1350)
 BRANDING = "VAYBOMETER · KLD"
+_SUNSET_TIME_LINE = re.compile(
+    r"\s*(?:🌇\ufe0f?\s*)?закат(?:\s+(?:сегодня|завтра))?\s*[:—–-]\s*\d{1,2}:\d{2}\s*\.?\s*",
+    re.I,
+)
 
 def _manifest() -> dict[str, Any]:
     payload = json.loads(MANIFEST_PATH.read_text("utf-8"))
@@ -56,6 +61,8 @@ for _asset_id in _ASSET_ORDER:
         key: _box(_entry.get(key), label=f"{_asset_id} {key}")
         for key in ("title_panel", "title_safe", "facts_panel", "facts_safe")
     }
+    if "date_safe" in _entry:
+        _geometry["date_safe"] = _box(_entry["date_safe"], label=f"{_asset_id} date_safe")
     for _panel_key, _safe_key in (("title_panel", "title_safe"), ("facts_panel", "facts_safe")):
         _panel = _geometry[_panel_key]
         _safe = _geometry[_safe_key]
@@ -107,6 +114,32 @@ def scenario_for_metadata(
     month = _month(metadata)
     mode = str(post_type or "").strip().lower()
 
+    # P0-B warnings carry typed source reasons separately from the legacy
+    # umbrella storm flags. Only independent wind evidence permits a wind
+    # storm scene. There is no dedicated thunder/freezing-rain atlas asset;
+    # use the closest factual background and retain the exact warning text.
+    reasons = set(weather.get("hazard_reasons") or ()) if mode == "evening" else set()
+    if reasons:
+        severe_snow = bool(reasons & {"сильный снег", "сильный снежный ливень"})
+        if weather.get("wind_hazard"):
+            return "heavy_snow" if severe_snow else "strong_wind"
+        if severe_snow:
+            # The heavy_snow asset is a blizzard: do not imply high wind
+            # merely from the intensity of snowfall.
+            return "snow"
+        if reasons & {"сильный дождь", "сильный ливень", "ледяная морось",
+                      "сильная ледяная морось", "ледяной дождь", "сильный ледяной дождь"}:
+            return "rain_evening"
+        if reasons & {"гроза", "гроза с градом"}:
+            if display in {"mixed_snow_rain", "snow_and_drizzle"} and near_freezing:
+                return "slush"
+            if display in {"snow", "snow_and_drizzle", "mixed_snow_rain"}:
+                return "snow"
+            if display in {"rain", "rain_and_drizzle", "drizzle", "precipitation"}:
+                return "rain_evening"
+            # Keep the existing seasonal overcast rule (no summer foliage in winter).
+            return "winter_overcast" if month in {12, 1, 2, 3} else "overcast"
+
     if weather.get("thunderstorm") or weather.get("explicit_storm") or weather.get("storm_badge"):
         return "strong_wind"
     if display in {"mixed_snow_rain", "snow_and_drizzle"} and near_freezing:
@@ -132,16 +165,34 @@ def scenario_for_metadata(
     period = str(metadata.get("visual_period") or "").strip().lower()
     if period == "night":
         return "night"
+    # A standalone astronomical clock time does not describe the scene.
+    sunset_scene = mode == "evening" and any(
+        re.search(r"(?:закат|сумерк)", line, re.I)
+        and not _SUNSET_TIME_LINE.fullmatch(re.sub(r"<[^>]*>", "", line))
+        for line in str(source_text).splitlines()
+    )
     if below_zero and month in {12, 1, 2, 3}:
-        if mode == "evening" and re.search(r"(?:закат|сумерк)", str(source_text), re.I):
+        if sunset_scene:
             return "frost_evening"
         return "frost"
     if cloudy and month in {12, 1, 2, 3}:
         return "winter_overcast"
     if cloudy:
         return "overcast"
-    if mode == "evening" and re.search(r"(?:закат|сумерк)", str(source_text), re.I):
+    if sunset_scene:
         return "sunset"
+    if (
+        month in {12, 1, 2, 3}
+        and weather.get("weather_main") == "clear"
+        and display == "none"
+        and not weather.get("actual_precipitation")
+        and not weather.get("dust_haze")
+        and all(
+            type(value) in (int, float) and 0 < value < math.inf
+            for value in (temp_max, temp_min)
+        )
+    ):
+        return "winter_clear"
     return "clear"
 
 def ordered_asset_candidates(
@@ -318,7 +369,7 @@ def render_curated_cover(
     geometry = _OVERLAY_GEOMETRY[asset_id]
     title_panel = geometry["title_panel"]
     title_safe = geometry["title_safe"]
-    badge_box = (865, 84, 1034, 240)
+    badge_box = geometry.get("date_safe", (865, 84, 1034, 240))
     facts_panel = geometry["facts_panel"]
     facts_safe = geometry["facts_safe"]
     title_color = _text_color(image, title_panel)

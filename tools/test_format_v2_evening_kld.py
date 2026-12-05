@@ -404,7 +404,12 @@ def kld_evening_uncertain_has_short_confidence_line() -> None:
         "🎯 Уверенность: температура высокая; ветер/осадки лучше проверить утром.",
     )
     polished = _apply_format_v2_safe_postprocess(legacy, "", "", "evening")
-    assert "🎯 Уверенность: по температуре спокойно; осадки и условия у воды лучше проверить утром." in polished
+    # P0-B: the safe postprocess canonicalizes the source wind warning; a confirmed
+    # warning withholds the comfort score and generic confidence/editorial lines.
+    assert "🎯 Уверенность" not in polished
+    assert polished.count("⚠️ Штормовое предупреждение: порывы до 16 м/с.") == 1
+    assert "н/д — опасные погодные явления" in polished
+    assert "5.8/10" not in polished
     assert "температура высокая" not in polished
 
 
@@ -478,23 +483,100 @@ def kld_evening_storm_sport_voc_and_background_polish() -> None:
     text = build_evening_format_v2("Калининградская область", STORM_REAL_EVENING)
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     score_line = next(line for line in lines if line.startswith("✨ VayboMeter"))
-    assert "5.7/10" in score_line
-    assert "предупреждение" not in score_line.lower()
-    assert "неустойчивый день: локальные осадки и штормовые порывы" in score_line
-    assert "с оговорками" not in score_line
-    assert "🧭 Главное завтра: неустойчивое погодное окно; береговые планы лучше держать гибкими." in text
-    assert "⚠️ Главный нюанс: на открытом берегу и пирсах порывы до 19 м/с." in text
-    assert text.count("Штормовое предупреждение") == 0
+    assert "н/д — опасные погодные явления" in score_line
+    assert "5.7/10" not in text
+    assert "⚠️ Штормовое предупреждение: порывы до 19 м/с." in text
+    assert text.count("Штормовое предупреждение") == 1
     assert "⚠️ <b>Предупреждение</b>" not in text
     assert "⚠️ Предупреждение\n" not in text
     assert "Отлично" not in text
-    assert "SUP: на открытой воде не рекомендован" in text
+    assert "SUP: выход не рекомендован при опасных явлениях" in text
     assert "Сёрф: выход не рекомендован" in text
-    assert "после фактической проверки условий" in text
+    assert "рассматривать только защищённую акваторию" not in text
     assert "короткий гидрокостюм 2 мм" not in text
     assert "⚫️ VoC: 03.07 17:15–04.07 00:00." in text
     assert "⚠️ Общий фон: неблагоприятный день." in text
     assert lines[-1] == "#Калининград #погода #здоровье #море"
+
+
+def kld_p0b_structured_warning_preserved() -> None:
+    from post_safety import sanitize_post_text
+    base = NORMAL_EVENING
+    for reason in ("гроза", "сильный дождь", "ледяной дождь", "гроза с градом",
+                   "сильный снег", "порывы до 19 м/с, гроза"):
+        raw = base.replace("🌊 <b>Морские города</b>",
+                           f"⚠️ <b>Штормовое</b>: {reason}\n🌊 <b>Морские города</b>")
+        safe = sanitize_post_text(raw).text
+        formatted = build_evening_format_v2("Калининградская область", safe)
+        final = _apply_format_v2_safe_postprocess(formatted, raw, safe, "evening")
+        final = format_v2._preserve_kld_evening_warning(sanitize_post_text(final).text, raw)
+        assert f"⚠️ Штормовое предупреждение: {reason}." in final, (reason, final)
+        assert "н/д — опасные погодные явления" in final
+        assert "/10" not in final
+        assert "Настрой на завтра:" not in final
+        assert "без специальных погодных ограничений" not in final
+        assert final.count("Штормовое предупреждение") == 1
+        assert final == format_v2._preserve_kld_evening_warning(final, raw)
+        assert final.endswith("#Калининград #погода #здоровье #море")
+        facts = kld_informative_cover.extract_kld_cover_facts(final, post_type="evening")
+        if reason in format_v2._KLD_SEVERE_REASONS:
+            assert facts["facts"][0] == reason.upper(), (reason, facts)
+        assert facts["actual_values"]["wind_mps"] == 4.0
+    for detail in ("гроза не ожидается", "гроза возможна", "гроза, вероятно, не ожидается",
+                   "предупреждение отменено", "риск грозы невысок"):
+        raw = f"⚠️ Штормовое: {detail}\n{base}"
+        assert not format_v2._kld_evening_warning_reasons(raw), detail
+    assert not format_v2._kld_evening_warning_reasons(base)
+    assert format_v2._preserve_kld_evening_warning(base) == base
+    raw = base.replace("облачно • 💨", "⛈ гроза • 💨", 1)
+    assert format_v2._kld_evening_warning_reasons(raw) == ["гроза"]
+    assert safe_test_post._kld_evening_score_line(raw) == format_v2._KLD_SEVERE_SCORE
+    mixed = "⚠️ Штормовое: порывы до 19 м/с, гроза"
+    assert safe_test_post._storm_warning_replacement(mixed) == "⚠️ Штормовое предупреждение: порывы до 19 м/с, гроза."
+    assert format_v2._kld_evening_warning_reasons(
+        base.replace("#Калининград", "📻 <b>Астрособытия</b>\n⚠️ Штормовое: гроза\n#Калининград")
+    ) == []
+
+
+def kld_p0b_wmo_warning_without_hourly_alert() -> None:
+    from unittest.mock import patch
+    import post_common
+
+    class Day:
+        def add(self, *, days=0):
+            return self
+        def format(self, _pattern):
+            return "27.11.2026"
+        def to_date_string(self):
+            return "2026-11-27"
+
+    fake_tz = types.SimpleNamespace(name="Europe/Kaliningrad")
+    fake_pendulum = types.SimpleNamespace(timezone=lambda _tz: fake_tz, today=lambda _tz=None: Day())
+    cases = {56: "ледяная морось", 57: "сильная ледяная морось", 65: "сильный дождь",
+             66: "ледяной дождь", 67: "сильный ледяной дождь", 75: "сильный снег",
+             82: "сильный ливень", 86: "сильный снежный ливень", 95: "гроза",
+             96: "гроза с градом", 99: "гроза с градом", 61: None, None: None}
+    themes: list[str] = []
+    for code, expected in cases.items():
+        with patch.multiple(
+            post_common, pendulum=fake_pendulum, DAY_OFFSET=1, ASTRO_OFFSET=1,
+            get_sunrise_sunset=lambda *_a, **_k: ("08:40", "16:05"),
+            get_weather=lambda *_a, **_k: {"daily": {"weathercode": [code]}},
+            _daily_index_for_offset=lambda *_a, **_k: 0,
+            day_night_stats=lambda *_a, **_k: {"t_day_max": 6.0, "t_night_min": 1.0},
+            pick_tomorrow_header_metrics=lambda *_a, **_k: (3.3, 200, 1012, "→"),
+            storm_flags_for_tomorrow=lambda *_a, **_k: {
+                "warning": False, "coverage_complete": True, "max_gust_ms": 7.0},
+            build_astro_section=lambda *_a, **_k: "", get_air=lambda *_a, **_k: {},
+            get_schumann_with_fallback=lambda: {}, _kld_visibility_for_post=lambda *_a, **_k: (None, None),
+            _kld_quake_line_24h=lambda: None, safe_tips=lambda theme: themes.append(theme) or [],
+        ):
+            raw = str(post_common.build_message_legacy_evening(
+                "Калининградская область", "Морские города", [], "Другие города", [], "Europe/Kaliningrad",
+            ))
+        assert format_v2._kld_evening_warning_reasons(raw) == ([expected] if expected else []), (code, raw)
+        # Legacy (non-FORMAT_V2) recommendations must not use the healthy-day theme on a hazard code.
+        assert themes[-1] == ("плохая погода" if expected else "здоровый день"), (code, themes)
 
 
 def kld_evening_moderate_surf_keeps_cautious_positive() -> None:
@@ -1429,6 +1511,8 @@ def main() -> None:
         kld_evening_title_is_compact,
         kld_evening_heat_gust_polish,
         kld_evening_storm_sport_voc_and_background_polish,
+        kld_p0b_structured_warning_preserved,
+        kld_p0b_wmo_warning_without_hourly_alert,
         kld_evening_moderate_surf_keeps_cautious_positive,
         kld_r2_oct16_marine_timeout_and_removed_sup_stay_neutral,
         kld_r2_oct17_wave_14_16_missing_wind_removed_surf_kite_stay_neutral,

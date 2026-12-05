@@ -259,7 +259,24 @@ jobs:
         if: ${{ hashFiles('tools/test_kld_semantic_qa_r5g7_min.py') != '' }}
         run: |
           set -euo pipefail
-          python tools/ci_offline_guard/runner.py tools/test_kld_semantic_qa_r5g7_min.py
+          frozen_blobs=$(mktemp -d)
+          trap 'rm -rf -- "$frozen_blobs"' EXIT
+          blob_ids=$(python tools/ci_offline_guard/runner.py - <<'PY'
+          import json
+          from pathlib import Path
+
+          manifest = Path("tools/fixtures/kld_semantic_qa_r5g6_manifest_compact.json")
+          print(*json.loads(manifest.read_text())["source_git_blobs"].values(), sep="\n")
+          PY
+          )
+          # Stage pinned objects from the local checkout before running guarded Python.
+          while IFS= read -r oid; do
+            [[ "$oid" =~ ^[0-9a-f]{40}$ ]]
+            GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1 GIT_ALLOW_PROTOCOL= \
+              git cat-file blob "$oid" > "$frozen_blobs/$oid"
+          done <<< "$blob_ids"
+          KLD_R5G7_FROZEN_BLOBS="$frozen_blobs" \
+            python tools/ci_offline_guard/runner.py tools/test_kld_semantic_qa_r5g7_min.py
       - name: KLD semantic QA R5-G8 P1 pre-upload capture regressions (offline)
         # Skip only where the PR #97 P1 capture test is absent; mandatory once it exists.
         if: ${{ hashFiles('tools/test_kld_semantic_qa_p1_capture.py') != '' }}

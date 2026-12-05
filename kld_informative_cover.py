@@ -13,6 +13,7 @@ import weather_text
 from curated_fallback_kld import (
     CATALOG_VERSION as CURATED_FALLBACK_VERSION,
     render_curated_cover as _render_curated_cover,
+    select_asset,
 )
 from weather_text import clause_has_confirmed_storm as _clause_has_confirmed_storm
 from weather_text import split_clauses as _split_clauses
@@ -155,6 +156,15 @@ def _thunderstorm_confirmed(clause: str) -> bool:
     when it is neither negated ("Грозы не будет.") nor hedged ("гроза
     возможна", "риск грозы")."""
     low = clause.lower()
+    # The FORMAT_V2 marine safety checklist is advice, not a forecast fact.
+    # Match the complete clause (not its whole source line), preserving any
+    # independent confirmed thunderstorm in a neighboring clause or city row.
+    if re.fullmatch(
+        r"\W*проверьте\s+местный\s+ветер,\s*порывы,\s*направление\s+относительно\s+берега,\s*"
+        r"волны,\s*грозу\s+и\s+время\s+данных[.!?;]?",
+        low.strip(),
+    ):
+        return False
     if _THUNDERSTORM_ICON_RE.search(clause):
         return True
     if not _THUNDERSTORM_WORD_RE.search(low):
@@ -418,6 +428,37 @@ def _weather_flags(
     }
 
 
+def _evening_wind_hazard(message: str, reasons: list[str]) -> bool:
+    """A typed non-wind warning is not itself evidence of a wind storm."""
+    from format_v2 import _KLD_SEVERE_REASONS, _weather_only_lines, _is_water_sport_recommendation_line
+
+    # Wind reasons have already passed the source's warning contract.
+    if any(reason not in _KLD_SEVERE_REASONS for reason in reasons):
+        return True
+    for raw in _weather_only_lines(str(message or "").splitlines()):
+        line = _HTML_TAG_RE.sub("", raw).strip()
+        if line.startswith("#"):
+            break
+        if (_EDITORIAL_LINE_RE.match(line) or line.startswith(("💬", "✅"))
+                or _is_water_sport_recommendation_line(line)):
+            continue
+        # Keep the actual reason, not the generic warning heading. Separate
+        # confirmed storm clauses and measured gusts still retain priority.
+        line = re.sub(r"^(?:⚠️?\s*)?штормовое(?:\s+предупреждение)?\s*:\s*", "", line, flags=re.I)
+        # Only a factual gust segment (the source's own measurement syntax),
+        # not a threshold or a negated/hedged prose mention, supplies wind.
+        for part in re.split(r"•|,\s+", line):
+            if not re.fullmatch(r"порыв\w*\s*(?:до\s*)?\d+(?:[.,]\d+)?\s*м\s*/\s*с\.?",
+                                part.strip(), flags=re.I):
+                continue
+            gust = weather_text.extract_max_gust_ms(part)
+            if gust is not None and gust >= weather_text.STORM_GUST_MS:
+                return True
+        if weather_text.has_confirmed_storm_word(line):
+            return True
+    return False
+
+
 def extract_kld_cover_facts(
     message: str,
     *,
@@ -432,8 +473,18 @@ def extract_kld_cover_facts(
         (line for line in message.splitlines() if "м/с" in line and ("Калининград" in line or "ветер" in line.lower())),
         "",
     )
+    from format_v2 import _kld_evening_warning_reasons, _KLD_SEVERE_REASONS
+    reasons = _kld_evening_warning_reasons(message) if post_type == "evening" else []
+    if reasons:
+        flags["hazard_reasons"] = reasons
+        flags["wind_hazard"] = _evening_wind_hazard(message, reasons)
+        # Warning wind/gust values are not the city's mean wind measurement.
+        wind_line = next((line for line in message.splitlines()
+                          if "Калининград" in line and "💨" in line), "")
     wind_range = _first_match(_WIND_RANGE_RE, wind_line)
     wind = _first_match(_WIND_RE, wind_line) if not wind_range else ()
+    if reasons and not wind_range:
+        wind = _first_match(re.compile(rf"💨\s*({_NUMBER})\s*м/с"), wind_line)
     gust = _first_match(_GUST_RE, wind_line)
     sea = _first_match(_SEA_RE, message)
     wave = _first_match(_WAVE_RE, message)
@@ -444,7 +495,14 @@ def extract_kld_cover_facts(
             break
 
     facts: list[str] = []
-    if flags["storm_badge"]:
+    severe = [reason for reason in reasons if reason in _KLD_SEVERE_REASONS]
+    if severe:
+        # Keep the umbrella warning for mixed wind/precipitation events.
+        # A specific event remains visible, even when wind is also severe.
+        if any(reason not in _KLD_SEVERE_REASONS for reason in reasons):
+            facts.append("ШТОРМОВОЕ ПРЕДУПРЕЖДЕНИЕ")
+        facts.append(severe[0].upper() if len(severe) == 1 else "ОПАСНЫЕ ЯВЛЕНИЯ")
+    elif flags["storm_badge"]:
         facts.append("ШТОРМОВОЕ ПРЕДУПРЕЖДЕНИЕ")
     elif flags["precipitation_display"] != "none":
         precipitation_facts = {
@@ -550,10 +608,28 @@ def validate_kld_cover_semantics(
         "mixed_visibility",
         "reduced_visibility",
         "precipitation_display",
+        "hazard_reasons",
+        "wind_hazard",
     )
     for key in truth_keys:
         if actual_weather.get(key) != expected_weather.get(key):
             errors.append(f"weather flag mismatch: {key}")
+
+    scenario, _asset, pool = select_asset(expected, post_type=post_type, source_text=message)
+    if expected_weather.get("hazard_reasons"):
+        if cover_metadata.get("curated_scenario") != scenario:
+            errors.append("typed hazard scenario mismatch")
+        if cover_metadata.get("curated_asset_id") not in pool:
+            errors.append("typed hazard asset mismatch")
+    if (
+        scenario == "winter_clear"
+        or cover_metadata.get("curated_scenario") == "winter_clear"
+        or cover_metadata.get("curated_asset_id") == "kld_winter_clear_01"
+    ):
+        if cover_metadata.get("curated_scenario") != scenario:
+            errors.append("winter clear scenario mismatch")
+        if cover_metadata.get("curated_asset_id") not in pool:
+            errors.append("winter clear asset mismatch")
 
     actual_values = cover_metadata.get("actual_values")
     expected_values = expected["actual_values"]
