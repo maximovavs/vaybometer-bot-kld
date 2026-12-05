@@ -1258,8 +1258,8 @@ def kld_astro_cleanup_drops_long_synthetic_ellipsis_line() -> None:
 
 
 def kld_evening_score_accounts_for_daytime_heat_from_30_c() -> None:
-    warm29 = "🏙 Калининград — 29/20 °C."
-    hot32 = "🏙 Калининград — 32/20 °C."
+    warm29 = "🏙 Калининград — 29/20 °C • 💨 0 м/с."
+    hot32 = "🏙 Калининград — 32/20 °C • 💨 0 м/с."
     score29 = safe_test_post._kld_evening_score_line(warm29)
     score32 = safe_test_post._kld_evening_score_line(hot32)
     value29 = float(score29.split(":", 1)[1].split("/10", 1)[0].strip())
@@ -1270,7 +1270,7 @@ def kld_evening_score_accounts_for_daytime_heat_from_30_c() -> None:
 
 
 def kld_evening_score_preserves_moderate_non_heat_contract() -> None:
-    score = safe_test_post._kld_evening_score_line("🏙 Калининград — 21/13 °C.")
+    score = safe_test_post._kld_evening_score_line("🏙 Калининград — 21/13 °C • 💨 0 м/с.")
     assert score == "✨ VayboMeter завтра: 9.1/10 — очень хороший; прохладно."
 
 
@@ -1492,8 +1492,116 @@ def kld_moon_phase_emoji_mapping_preserves_waning_subphases() -> None:
     )
 
 
+def kld_missing_core_scoring_fails_closed() -> None:
+    from unittest.mock import patch
+    from post_safety import sanitize_post_text
+
+    complete_row = "Погода: 🏙️ Калининград — 21/13 °C • облачно • 💨 4.0 м/с • 🔹 1014 гПа."
+    incomplete_rows = (
+        "Погода: 🏙️ Калининград — н/д • облачно • 💨 0 м/с.",
+        "Погода: 🏙️ Калининград — 21/н/д °C • облачно • 💨 4 м/с.",
+        "Погода: 🏙️ Калининград — 21/13 °C • облачно • 💨 н/д • порывы до 19 м/с.",
+        "",
+    )
+    flags = {
+        "EVENING_VAYBOMETER_SCORE": "1",
+        "MORNING_VAYBOMETER_SCORE": "1",
+        "FORMAT_V2_MAIN_NUANCE": "1",
+        "FORMAT_V2_SCORE_CONCLUSION": "1",
+        "FORMAT_V2_REASON_CONCLUSION": "1",
+        "FORMAT_V2_POLISH": "1",
+        "FORMAT_V2_WINDSPORT_POLISH": "1",
+        "FORMAT_V2_ASTRO_CLEANUP": "1",
+        "FORMAT_V2_COMPACT": "1",
+    }
+    warning = "⚠️ Штормовое предупреждение: порывы до 19 м/с; гроза до 80%."
+    for enabled in ("0", "1"):
+        with patch.dict(os.environ, flags | {"EVENING_VAYBOMETER_SCORE": enabled}):
+            for row in incomplete_rows:
+                for inherited in ("", "✨ VayboMeter завтра: 10.0/10 — отлично."):
+                    source = NORMAL_EVENING.replace(complete_row, row).replace(
+                        "✨ VayboMeter завтра: 8.1/10 — хороший день; берег свежее, восток теплее.",
+                        inherited + "\n" + warning,
+                    )
+                    legacy = sanitize_post_text(source).text
+                    built = build_evening_format_v2("Калининградская область", legacy)
+                    final = sanitize_post_text(
+                        _apply_format_v2_safe_postprocess(built, source, legacy, "evening")
+                    ).text
+                    for text in (built, final):
+                        assert "/10" not in text, text
+                        assert "Данные по Калининграду обновились не полностью" in text
+                        assert "без специальных погодных ограничений" not in text
+                        assert "по температуре спокойно" not in text
+                        assert "порывы до 19 м/с" in text and "гроза до 80%" in text
+                        assert "Балтийск: 17/12 °C" in text
+                        assert "✅ План завтра: перед выходом проверьте" in text
+                        assert text.splitlines()[-1] == "#Калининград #погода #здоровье #море"
+                    assert safe_test_post._kld_evening_score_line(built) == ""
+            unknown = "🏙 Калининград — н/д • 💨 0 м/с."
+            assert safe_test_post._kld_evening_score_line(unknown) == ""
+            stale = "✨ VayboMeter завтра: 10.0/10 — отлично.\n" + unknown
+            assert "/10" not in safe_test_post._inject_evening_score(stale, "evening")
+            calm = NORMAL_EVENING.replace(complete_row, unknown).replace(
+                "✨ VayboMeter завтра: 8.1/10 — хороший день; берег свежее, восток теплее.", "",
+            )
+            built_calm = build_evening_format_v2("Калининградская область", calm)
+            assert "спокойный областной день" not in built_calm
+            assert "без специальных погодных ограничений" not in built_calm
+            assert "/10" not in _apply_format_v2_safe_postprocess(built_calm, calm, calm, "evening")
+            valid = "🏙 Калининград — 0/0 °C • 💨 0 м/с."
+            assert safe_test_post._kld_core_weather_available(valid)
+            assert "/10" in safe_test_post._kld_evening_score_line(valid)
+            assert "8.1/10" in build_evening_format_v2("Калининградская область", NORMAL_EVENING)
+
+    morning = (
+        "<b>🌅 Калининградская область: погода на сегодня (20.06.2026)</b>\n"
+        "✨ VayboMeter: 10.0/10 — отлично.\n"
+        "Погода: 🏙️ Калининград — н/д • морось • 💨 6 м/с.\n"
+        + warning + "\n#Калининград #погода #здоровье #сегодня #море"
+    )
+    with patch.dict(os.environ, flags):
+        built = format_v2.build_morning_format_v2("Калининградская область", morning)
+        final = _apply_format_v2_safe_postprocess(built, morning, morning, "morning")
+        for text in (built, final):
+            assert "/10" not in text
+            assert "💨 6 м/с" in text and "морось" in text
+            assert warning in text
+            assert "✅ План: перед выходом проверьте" in text
+
+
+def kld_missing_core_plan_does_not_change_normal_day_final_text() -> None:
+    from unittest.mock import patch
+    from post_safety import sanitize_post_text
+
+    flags = {
+        "EVENING_VAYBOMETER_SCORE": "1",
+        "FORMAT_V2_MAIN_NUANCE": "1",
+        "FORMAT_V2_SCORE_CONCLUSION": "1",
+        "FORMAT_V2_REASON_CONCLUSION": "1",
+        "FORMAT_V2_POLISH": "1",
+        "FORMAT_V2_WINDSPORT_POLISH": "1",
+        "FORMAT_V2_ASTRO_CLEANUP": "1",
+        "FORMAT_V2_COMPACT": "1",
+    }
+    with patch.dict(os.environ, flags):
+        for source in (NORMAL_EVENING, RAIN_EVENING, STORM_REAL_EVENING, MODERATE_SURF_EVENING):
+            legacy = sanitize_post_text(source).text
+            built = build_evening_format_v2("Калининградская область", legacy)
+            assert "✅ План завтра:" in built
+            final = _apply_format_v2_safe_postprocess(built, source, legacy, "evening")
+            # The astro cleanup is unchanged for complete data: no ordinary plan is
+            # restored. Only a dedicated severe-weather plan may be (re)inserted.
+            severe_plan = getattr(format_v2, "_KLD_SEVERE_PLAN", None)
+            plans = [line for line in final.splitlines() if line.startswith("✅ План завтра:")]
+            assert all(line == severe_plan for line in plans), final
+            assert format_v2._KLD_MISSING_EVENING_PLAN not in final
+
+
 def main() -> None:
     checks = (
+        kld_missing_core_scoring_fails_closed,
+        kld_missing_core_plan_does_not_change_normal_day_final_text,
         kld_evening_normal_no_generic_confidence,
         kld_evening_normal_no_sea_correction,
         kld_evening_no_old_conclusion_or_recommendations,
