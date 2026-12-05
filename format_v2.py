@@ -207,9 +207,9 @@ def _normalize_weather_line(line: str) -> str:
 def _city_line(lines: list[str], city: str) -> str:
     for line in lines:
         p = _plain(line)
-        if p.startswith(f"Погода: 🏙️ {city}"):
+        if p.startswith((f"Погода: 🏙️ {city}", f"Погода: 🏙 {city}")):
             return _normalize_weather_line(line.strip().replace("Погода: ", ""))
-        if p.startswith(f"🏙️ {city}:") or p.startswith(f"{city}:") or p.startswith(f"🏙️ {city} —"):
+        if p.startswith((f"🏙️ {city}:", f"🏙 {city}:", f"{city}:", f"🏙️ {city} —", f"🏙 {city} —")):
             return _normalize_weather_line(line.strip())
     return ""
 
@@ -1247,11 +1247,27 @@ def _morning_core_weather_available(weather_line: str) -> bool:
     has_temp = bool(
         re.search(r"-?\d+(?:[\.,]\d+)?\s*/\s*-?\d+(?:[\.,]\d+)?\s*°\s*C?", p, flags=re.I)
     )
+    # A gust alone is not evidence of average wind. Zero is a valid value.
     has_wind = bool(
-        re.search(r"(?:💨|ветер)[^.\n;•]{0,40}\d+(?:[\.,]\d+)?\s*м/с", p, flags=re.I)
-        or re.search(r"\d+(?:[\.,]\d+)?\s*м/с", p, flags=re.I)
+        re.search(r"(?:💨\s*|ветер\s*:?\s*)\d+(?:[\.,]\d+)?\s*м/с", p, flags=re.I)
     )
     return has_temp and has_wind
+
+
+_KLD_MISSING_EVENING_PLAN = (
+    "✅ План завтра: перед выходом проверьте актуальный прогноз и предупреждения; "
+    "на открытом берегу не рискуйте, на воду — только после подтверждения безопасности."
+)
+
+
+def _missing_core_warnings(lines: list[str], weather_lines: list[str]) -> list[str]:
+    # The morning collector may place its explicit storm alert after astronomy.
+    # Generic warnings are accepted only from the non-astro weather section.
+    return list(dict.fromkeys(
+        line.strip() for line in lines
+        if re.match(r"^⚠️?\s*Штормовое(?:\s+предупреждение)?\s*:", _plain(line), flags=re.I)
+        or (line in weather_lines and re.match(r"^⚠️?\s*Предупреждение\s*:", _plain(line), flags=re.I))
+    ))
 
 
 def _morning_flags(lines: list[str], uv_line: str) -> dict[str, bool]:
@@ -1635,6 +1651,18 @@ def build_morning_format_v2(region_name: str, safe_legacy_text: str) -> str:
 
     if not _morning_core_weather_available(weather):
         out.append(_KLD_MISSING_CORE_LINE)
+        # Keep partial measured facts, not an entirely empty weather row.
+        if weather and (
+            _max_temperature_c(weather) is not None
+            or _max_wind_ms(weather) is not None
+            or re.search(r"\d+\s*(?:гПа|%)", _plain(weather))
+            or _has_actual_precipitation(weather)
+        ):
+            out.append(_clean_morning_weather_line(weather))
+        out.extend(_missing_core_warnings(lines, weather_lines))
+        if uv_line:
+            out.append(uv_line)
+        out.extend(visibility)
         # Verified NOAA peak remains useful even when local weather is unavailable.
         if kp_peak:
             out.append(kp_peak)
@@ -1722,7 +1750,8 @@ def build_evening_format_v2(region_name: str, safe_legacy_text: str) -> str:
     visibility = _morning_pick(weather_lines, ("🌫 Видимость:",))
     score = _first_line_starts(weather_lines, ("✨ VayboMeter завтра:", "✨ VayboMeter:"))
     flags = _evening_flags(weather_lines, storm=storm)
-    high_score_wind_only = _high_score_wind_only(flags, score)
+    core_available = _morning_core_weather_available(kal)
+    high_score_wind_only = core_available and _high_score_wind_only(flags, score)
     sup_water = _common_sup_water_line(raw_sea, has_storm=bool(flags.get("storm")))
     nuance = (
         "⚠️ Нюанс: у моря условия ощущаются иначе, чем в городе."
@@ -1733,18 +1762,28 @@ def build_evening_format_v2(region_name: str, safe_legacy_text: str) -> str:
 
     out: list[str] = [f"<b>🌅 Калининградская область завтра{title_date}</b>"]
 
-    if score:
-        out.append(_clean_evening_score_line(score, flags))
-    out.append(_evening_main_scenario(flags, score))
-    if nuance:
-        out.append(nuance)
+    if core_available:
+        if score:
+            out.append(_clean_evening_score_line(score, flags))
+        out.append(_evening_main_scenario(flags, score))
+        if nuance:
+            out.append(nuance)
+    else:
+        out.append(_KLD_MISSING_CORE_LINE)
+        warnings = _missing_core_warnings(lines, weather_lines)
+        if storm and storm not in warnings:
+            warnings.append(storm)
+        out.extend(warnings)
+        if flags["storm"] and nuance and not warnings:
+            out.append(nuance)
     if visibility:
         out.append(visibility[0])
-    human_line = build_evening_human_line("Калининград", date_s or "tomorrow", _kld_voice_conditions(lines, flags=flags))
-    if human_line:
-        out.append(human_line)
-    if confidence:
-        out.append(confidence)
+    if core_available:
+        human_line = build_evening_human_line("Калининград", date_s or "tomorrow", _kld_voice_conditions(lines, flags=flags))
+        if human_line:
+            out.append(human_line)
+        if confidence:
+            out.append(confidence)
     out.append("")
 
     if kal:
@@ -1774,7 +1813,7 @@ def build_evening_format_v2(region_name: str, safe_legacy_text: str) -> str:
                 out.append(line)
         out.append("")
 
-    out.append(_evening_plan(flags, high_score_wind_only=high_score_wind_only))
+    out.append(_evening_plan(flags, high_score_wind_only=high_score_wind_only) if core_available else _KLD_MISSING_EVENING_PLAN)
     out.append("#Калининград #погода #здоровье #море")
     return _preserve_kld_evening_warning("\n".join(out).strip(), safe_legacy_text)
 

@@ -270,9 +270,9 @@ def _kld_conditions(v2_text: str) -> dict[str, float | bool | str | None]:
     uv_line = next((x.strip() for x in str(v2_text or "").splitlines() if x.strip().startswith("☀️")), "")
     air_line = next((x.strip() for x in str(v2_text or "").splitlines() if x.strip().startswith("🏭")), "")
     return {
-        "tmax": _num(r"(?:дн/ночь\s*)?(-?\d+(?:[\.,]\d+)?)/", p),
-        "tmin": _num(r"/(-?\d+(?:[\.,]\d+)?)\s*°", p),
-        "wind": _num(r"💨\s*(\d+(?:[\.,]\d+)?)", p),
+        "tmax": _num(r"(?:дн/ночь\s*)?(-?\d+(?:[\.,]\d+)?)\s*/", p),
+        "tmin": _num(r"/\s*(-?\d+(?:[\.,]\d+)?)\s*°", p),
+        "wind": _num(r"(?:💨\s*|ветер\s*:?\s*)(\d+(?:[\.,]\d+)?)\s*м/с", p),
         "gust": _num(r"порывы\s+до\s*(\d+(?:[\.,]\d+)?)", p),
         "rain": any(w in p.lower() for w in ("дожд", "морось", "ливень")),
         "uv": _num(r"УФ\s*(\d+(?:[\.,]\d+)?)", uv_line),
@@ -286,8 +286,13 @@ _KLD_MISSING_CORE_PLAN = "✅ План: перед выходом проверь
 
 
 def _kld_core_weather_available(v2_text: str) -> bool:
-    c = _kld_conditions(v2_text)
-    return isinstance(c.get("tmax"), (int, float)) and isinstance(c.get("wind"), (int, float))
+    from format_v2 import _morning_core_weather_available
+
+    return _morning_core_weather_available(_kld_weather_line(_weather_only_text(v2_text)))
+
+
+def _without_kld_numeric_score(v2_text: str) -> str:
+    return "\n".join(line for line in v2_text.splitlines() if not ("VayboMeter" in line and "/10" in line))
 
 
 def _kld_feels_line(v2_text: str) -> str:
@@ -367,6 +372,8 @@ def _kld_smart_plan_line(v2_text: str) -> str:
 
 
 def _kld_score_line(v2_text: str) -> str:
+    if not _kld_core_weather_available(v2_text):
+        return ""
     v2_text = _weather_only_text(v2_text)
     c = _kld_conditions(v2_text)
     tmax = c.get("tmax")
@@ -445,6 +452,8 @@ def _kld_score_line(v2_text: str) -> str:
 
 
 def _kld_evening_score_line(v2_text: str) -> str:
+    if not _kld_core_weather_available(v2_text):
+        return ""
     v2_text = _weather_only_text(v2_text)
     from format_v2 import _KLD_SEVERE_SCORE, _kld_evening_warning_reasons
     if _kld_evening_warning_reasons(v2_text):
@@ -801,11 +810,11 @@ def _insert_editorial_after(lines: list[str], line_to_add: str, prefixes: tuple[
 
 def _apply_editorial_voice(v2_text: str, mode: str) -> str:
     lines = _without_editorial_voice(v2_text)
+    if not _kld_core_weather_available(v2_text):
+        return "\n".join(lines)
     date_s = _date_from_text(v2_text)
     conditions = _kld_voice_conditions(v2_text)
     if mode.startswith("morn"):
-        if not _kld_core_weather_available(v2_text):
-            return "\n".join(lines)
         gust = conditions.get("gust")
         max_temp = conditions.get("max_temp")
         if conditions.get("rain") and isinstance(gust, (int, float)) and gust >= 8 and isinstance(max_temp, (int, float)) and max_temp <= 21:
@@ -870,6 +879,7 @@ def _finalize_kld_evening_safe_text(v2_text: str, mode: str) -> str:
     if mode.startswith("morn"):
         return v2_text
 
+    core_available = _kld_core_weather_available(v2_text)
     factual_text = _weather_only_text(v2_text)
     max_temp_values = _numbers(r"(-?\d+(?:[\.,]\d+)?)\s*/\s*-?\d+(?:[\.,]\d+)?\s*°C", factual_text)
     max_temp = max(max_temp_values) if max_temp_values else None
@@ -930,7 +940,7 @@ def _finalize_kld_evening_safe_text(v2_text: str, mode: str) -> str:
         if skip_next_specific_warning:
             skip_next_specific_warning = False
             if _line_signals_confirmed_storm(stripped):
-                out.append(_storm_warning_replacement(stripped))
+                out.append(_storm_warning_replacement(stripped) if core_available else stripped)
                 continue
         if has_compact_nuance and stripped.startswith("⚠️ Главный нюанс:"):
             continue
@@ -938,7 +948,8 @@ def _finalize_kld_evening_safe_text(v2_text: str, mode: str) -> str:
             skip_next_specific_warning = True
             continue
         if stripped.startswith("⚠️") and _line_signals_confirmed_storm(stripped):
-            normalized = _storm_warning_replacement(stripped)
+            # Do not replace a confirmed multi-hazard warning by its gust alone.
+            normalized = _storm_warning_replacement(stripped) if core_available else stripped
             if normalized not in out:
                 out.append(normalized)
             continue
@@ -1286,6 +1297,8 @@ def _apply_confidence_polish(v2_text: str) -> str:
 def _apply_astro_cleanup(v2_text: str) -> str:
     if not _env_on("FORMAT_V2_ASTRO_CLEANUP"):
         return v2_text
+    from format_v2 import _KLD_MISSING_EVENING_PLAN as missing_evening_plan
+
     lines = str(v2_text or "").splitlines()
     out: list[str] = []
     in_astro = False
@@ -1297,7 +1310,11 @@ def _apply_astro_cleanup(v2_text: str) -> str:
             astro_details = 0
             out.append(line)
             continue
-        if in_astro and stripped.startswith(("🧲", "🧪", "✅ План:", "✅ <b>Рекомендации", "📌 <b>Вывод", "#")):
+        if in_astro and (
+            stripped.startswith(("🧲", "🧪", "✅ План:", "✅ <b>Рекомендации", "📌 <b>Вывод", "#"))
+            # Only the protective missing-data plan; ordinary plans keep today's output.
+            or stripped == missing_evening_plan
+        ):
             in_astro = False
         if in_astro and stripped:
             if stripped.endswith("для первых") or stripped.endswith("и вдо…"):
@@ -1445,9 +1462,11 @@ def _remove_invalid_best_window(v2_text: str) -> str:
 
 
 def _inject_morning_score(v2_text: str, mode: str) -> str:
-    if not (mode.startswith("morn") and _env_on("MORNING_VAYBOMETER_SCORE")):
+    if not mode.startswith("morn"):
         return v2_text
     if not _kld_core_weather_available(v2_text):
+        return _without_kld_numeric_score(v2_text)
+    if not _env_on("MORNING_VAYBOMETER_SCORE"):
         return v2_text
     score = _kld_score_line(v2_text)
     lines = str(v2_text or "").splitlines()
@@ -1524,7 +1543,11 @@ def _inject_morning_score(v2_text: str, mode: str) -> str:
 
 
 def _inject_evening_score(v2_text: str, mode: str) -> str:
-    if mode.startswith("morn") or not _env_on("EVENING_VAYBOMETER_SCORE"):
+    if mode.startswith("morn"):
+        return v2_text
+    if not _kld_core_weather_available(v2_text):
+        return _without_kld_numeric_score(v2_text)
+    if not _env_on("EVENING_VAYBOMETER_SCORE"):
         return v2_text
     if any("VayboMeter" in line and "/10" in line for line in str(v2_text or "").splitlines()):
         return v2_text
