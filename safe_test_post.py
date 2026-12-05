@@ -446,6 +446,9 @@ def _kld_score_line(v2_text: str) -> str:
 
 def _kld_evening_score_line(v2_text: str) -> str:
     v2_text = _weather_only_text(v2_text)
+    from format_v2 import _KLD_SEVERE_SCORE, _kld_evening_warning_reasons
+    if _kld_evening_warning_reasons(v2_text):
+        return _KLD_SEVERE_SCORE
     text = _plain(v2_text)
     low = text.lower()
     conditions = _kld_conditions(v2_text)
@@ -848,6 +851,10 @@ def _storm_score_replacement(line: str, full_text: str) -> str:
 
 
 def _storm_warning_replacement(line: str) -> str:
+    from format_v2 import _kld_warning_line_reasons
+    reasons = _kld_warning_line_reasons(line)
+    if reasons:
+        return "⚠️ Штормовое предупреждение: " + ", ".join(reasons) + "."
     s = _plain(line)
     max_gust = extract_max_gust_ms(s)
     if max_gust is not None:
@@ -1566,6 +1573,8 @@ def _apply_format_v2_safe_postprocess(v2_raw: str, raw_msg: str, legacy_text: st
         out = _soften_private_sensor_wording(out)
     else:
         out = _finalize_kld_evening_safe_text(out, mode)
+        from format_v2 import _preserve_kld_evening_warning
+        out = _preserve_kld_evening_warning(out, raw_msg or legacy_text)
     return out
 
 
@@ -1703,6 +1712,9 @@ async def main() -> None:
         v2_raw = _apply_format_v2_safe_postprocess(v2_raw, raw_msg, legacy_result.text, mode)
         final_result = sanitize_post_text(v2_raw)
         final_text = _finalize_kld_morning_safe_text(final_result.text, raw_msg, legacy_result.text, mode)
+        if not mode.startswith("morn"):
+            from format_v2 import _preserve_kld_evening_warning
+            final_text = _preserve_kld_evening_warning(final_text, raw_msg or legacy_result.text)
         if final_text != final_result.text:
             final_result = type(final_result)(text=final_text, issues=final_result.issues)
         final_label = "FORMAT_V2 MESSAGE"

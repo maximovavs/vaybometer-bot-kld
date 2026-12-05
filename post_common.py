@@ -248,6 +248,16 @@ def _shore_face_for_city(city: str) -> Tuple[Optional[float], Optional[str]]:
         return SHORE_PROFILE[city], city
     return None, None
 
+# WMO daily codes for explicitly dangerous conditions; used only by the
+# evening builder after resolving the target day's actual daily index.
+_KLD_EVENING_WMO_HAZARD = {
+    56: "ледяная морось", 57: "сильная ледяная морось",
+    65: "сильный дождь", 66: "ледяной дождь", 67: "сильный ледяной дождь",
+    75: "сильный снег", 82: "сильный ливень", 86: "сильный снежный ливень",
+    95: "гроза", 96: "гроза с градом", 99: "гроза с градом",
+}
+
+
 # ────────────────────────── WMO → эмодзи/текст ──────────────────────────
 WMO_DESC = {
     0: "☀️ ясно", 1: "⛅ ч.обл", 2: "☁️ обл", 3: "🌥 пасм",
@@ -2218,6 +2228,10 @@ def build_message_legacy_evening(
     except Exception:
         wcode = None
 
+    code_warning = _KLD_EVENING_WMO_HAZARD.get(wcode)
+    if code_warning:
+        P.append(f"⚠️ <b>Штормовое</b>: {code_warning}")
+
     wind_ms, wind_dir_deg, press_val, press_trend = pick_tomorrow_header_metrics(wm_main, tz_obj)
 
     storm = storm_flags_for_tomorrow(wm_main, tz_obj)
@@ -2387,7 +2401,7 @@ def build_message_legacy_evening(
     P.append("✅ <b>Рекомендации</b>")
 
     air_bad, _air_label, _air_reason = _is_air_bad(air)
-    storm_main = bool(storm.get("warning"))
+    storm_main = bool(storm.get("warning")) or bool(code_warning)
     schu_main = (schu_state or {}).get("status_code") == "red"
 
     # (3) Вечером Kp не используется и не выводится.

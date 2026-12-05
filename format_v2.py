@@ -103,6 +103,94 @@ def _first_line_contains(lines: list[str], word: str) -> str:
     return ""
 
 
+# These are the atomic reasons emitted by the KLD evening weather builder.
+# Do not interpret free-form, negated or hedged mentions as confirmed warnings.
+_KLD_SEVERE_REASONS = frozenset({
+    "гроза", "гроза с градом", "сильный дождь", "сильный ливень",
+    "сильный снег", "сильный снежный ливень",
+    "ледяная морось", "сильная ледяная морось",
+    "ледяной дождь", "сильный ледяной дождь",
+})
+_KLD_SEVERE_SCORE = "✨ VayboMeter завтра: н/д — опасные погодные явления."
+_KLD_SEVERE_PLAN = (
+    "✅ План завтра: при опасных явлениях отложите прогулки и выходы на воду; "
+    "проверьте актуальные предупреждения."
+)
+
+
+def _kld_warning_line_reasons(line: str) -> list[str]:
+    match = re.fullmatch(
+        r"⚠️?\s+Штормовое(?:\s+предупреждение)?\s*:\s*(.+?)\.?",
+        _plain(line), flags=re.I,
+    )
+    if not match:
+        return []
+    reasons = re.split(r",\s+", match.group(1).lower())
+    # The complete list must match the source grammar; a comma in uncertain
+    # prose (e.g. "гроза, вероятно, не ожидается") is not a reason separator.
+    if not all(
+        reason in _KLD_SEVERE_REASONS
+        or re.fullmatch(r"(?:ветер|порывы) до \d+(?:[.,]\d+)? м/с", reason)
+        for reason in reasons
+    ):
+        return []
+    return reasons
+
+
+def _kld_evening_warning_reasons(text: str) -> list[str]:
+    reasons: list[str] = []
+    for line in _weather_only_lines(str(text or "").splitlines()):
+        s = _plain(line)
+        if s.startswith("#"):
+            break
+        reasons.extend(_kld_warning_line_reasons(s))
+        # The main city's structured condition is forecast evidence too.
+        # Do not infer a regional hazard from editorial or astro prose.
+        if re.match(r"^(?:Погода:\s*)?(?:🏙️?\s*)?Калининград\s*[:—–]", s, re.I):
+            for part in s.split("•")[1:]:
+                condition = re.sub(r"^(?:⛈️?|🌧️?|🌦️?|❄️?|🌨️?)\s*", "", part.strip().lower())
+                if condition in _KLD_SEVERE_REASONS:
+                    reasons.append(condition)
+    return list(dict.fromkeys(reasons))
+
+
+def _preserve_kld_evening_warning(text: str, source: str = "") -> str:
+    reasons = list(dict.fromkeys(
+        _kld_evening_warning_reasons(source) + _kld_evening_warning_reasons(text)
+    ))
+    if not reasons:
+        return text
+    # Numeric comfort scores and generic editorial optimism cannot override a
+    # confirmed hazard. Keep independent weather facts, explicit STOPs and astro.
+    prefixes = (
+        "✨ VayboMeter", "🧭 Главное завтра:", "⚠️ Главный нюанс:", "⚠️ Нюанс:",
+        "💬 Настрой на завтра:", "💬 По-человечески:", "🎯 Уверенность:",
+        "🎯 <b>Уверенность", "📌 <b>Вывод", "📌 Вывод", "✅ План завтра:", "✅ План:",
+    )
+    out: list[str] = []
+    for line in str(text or "").splitlines():
+        s = line.strip()
+        if _kld_warning_line_reasons(s) or s.startswith(prefixes):
+            continue
+        if "Отлично" in s and _is_water_sport_recommendation_line(s):
+            continue
+        if s.startswith("🛶 SUP: на открытой воде не рекомендован"):
+            line = "🛶 SUP: выход не рекомендован при опасных явлениях; проверьте предупреждения и фактические условия."
+        out.append(line)
+    title_at = next((i + 1 for i, line in enumerate(out) if line.strip().startswith("<b>🌅")), 0)
+    incomplete = "⚠️ Погодные данные на завтра неполные." in str(text or "")
+    score = (
+        "✨ VayboMeter завтра: н/д — недостаточно погодных данных."
+        if incomplete else _KLD_SEVERE_SCORE
+    )
+    out[title_at:title_at] = [
+        score, "⚠️ Штормовое предупреждение: " + ", ".join(reasons) + ".",
+    ]
+    tag_at = next((i for i, line in enumerate(out) if line.strip().startswith("#")), len(out))
+    out.insert(tag_at, _KLD_SEVERE_PLAN)
+    return "\n".join(out).strip()
+
+
 def _normalize_weather_line(line: str) -> str:
     s = str(line or "").strip()
     s = re.sub(r"\s*•\s*[—-]\s*•\s*", " • ", s)
@@ -1623,6 +1711,9 @@ def build_evening_format_v2(region_name: str, safe_legacy_text: str) -> str:
 
     kal = _city_line(weather_lines, "Калининград")
     storm = _first_line_contains(weather_lines, "Шторм") or _first_line_contains(weather_lines, "шторм")
+    reasons = _kld_evening_warning_reasons(safe_legacy_text)
+    if reasons:
+        storm = "⚠️ Штормовое предупреждение: " + ", ".join(reasons) + "."
     raw_sea = _section_after(weather_lines, "Морские города")
     sea = _soften_sea_lines(raw_sea)
     warm_cold = _section_between(weather_lines, "Тёплые города", ("🌅 Рассвет", "🌇 Закат", "Астрособытия", "Рекомендации"))
@@ -1685,7 +1776,7 @@ def build_evening_format_v2(region_name: str, safe_legacy_text: str) -> str:
 
     out.append(_evening_plan(flags, high_score_wind_only=high_score_wind_only))
     out.append("#Калининград #погода #здоровье #море")
-    return "\n".join(out).strip()
+    return _preserve_kld_evening_warning("\n".join(out).strip(), safe_legacy_text)
 
 
 def build_format_v2(region_name: str, mode: str, safe_legacy_text: str) -> str:

@@ -1328,6 +1328,7 @@ def curated_overlay_safe_zones_cover_all_assets() -> None:
 
     cases = {
         "clear": (9, "morning", 17, 10, "ясно", 3, 5),
+        "winter_clear": (1, "morning", 6, 1, "ясно", 3, 5),
         "sunset": (9, "evening", 17, 10, "ясно; закат", 3, 5),
         "overcast": (9, "morning", 14, 9, "пасмурно", 3, 5),
         "rain_day": (9, "morning", 12, 8, "дождь", 4, 7),
@@ -1467,6 +1468,37 @@ def curated_overlay_safe_zones_cover_all_assets() -> None:
     assert failing_assets <= exercised
 
 
+def curated_astronomical_sunset_time_is_not_a_scene() -> None:
+    cases = (
+        ("evening", "02.12.2026", "6/1", "ясно", "", "", "winter_clear"),
+        ("evening", "02.12.2026", "-3/-7", "ясно", "", "", "frost"),
+        ("evening", "02.07.2026", "22/14", "ясно", "", "", "clear"),
+        ("evening", "02.12.2026", "6/1", "ясно; закат", "", "", "sunset"),
+        ("evening", "02.12.2026", "-3/-7", "ясно; сумерки", "", "", "frost_evening"),
+        ("morning", "02.12.2026", "6/1", "ясно; закат", "", "", "winter_clear"),
+        ("evening", "02.12.2026", "6/1", "ясно; закат", "night", "", "night"),
+        ("evening", "02.12.2026", "6/1", "дождь; сумерки", "", "", "rain_evening"),
+        ("evening", "02.12.2026", "-3/-7", "снег; закат", "", "", "snow"),
+        ("evening", "02.12.2026", "6/1", "ясно; закат", "", "гроза", "winter_overcast"),
+    )
+    for mode, date, temperatures, weather, period, hazard, expected in cases:
+        day = "сегодня" if mode == "morning" else "завтра"
+        forecast = (
+            f"<b>🌅 Калининградская область {day} ({date})</b>\n"
+            f"🏙 Калининград — {temperatures} °C • {weather} • 💨 3 м/с\n"
+        )
+        if hazard:
+            forecast += f"⚠️ Штормовое предупреждение: {hazard}.\n"
+        sunset = "21:20" if ".07." in date else "16:16"
+        for astronomy in ("", f"🌇 Закат {day}: {sunset}\n", f"<b>Закат</b>: {sunset}\n"):
+            message = forecast + astronomy + "#Калининград\n"
+            metadata = extract_kld_cover_facts(message, post_type=mode)
+            if period:
+                metadata["visual_period"] = period
+            actual, _, _ = select_curated_asset(metadata, post_type=mode, source_text=message)
+            assert actual == expected, (mode, date, weather, hazard, astronomy, expected, actual)
+
+
 def curated_slush_requires_mixed_near_freezing() -> None:
     near_freezing = """<b>🌅 Калининградская область завтра (25.01.2026)</b>
 🏙 Калининград — 2/0 °C • ❄ снег
@@ -1489,6 +1521,156 @@ def curated_slush_requires_mixed_near_freezing() -> None:
         assert slush["curated_scenario"] == "slush"
         assert slush["curated_asset_id"] == "kld_slush_01"
         assert warm["curated_scenario"] != "slush"
+
+def p0b_typed_hazard_curated_scenario() -> None:
+    base = (
+        "<b>🌅 Калининградская область завтра (27.11.2026)</b>\n"
+        "✨ VayboMeter завтра: н/д — опасные погодные явления.\n"
+        "🏙 Калининград — 6/1 °C • 💨 3.3 м/с • порывы до 7 м/с\n"
+    )
+    cases = (
+        ("гроза", "", False, "overcast"),
+        ("гроза с градом", "", False, "overcast"),
+        ("гроза", "Балтийск: 5/1 °C • 🌧 дождь\n", False, "rain_evening"),
+        ("сильный снег", "", False, "snow"),
+        ("сильный снежный ливень", "", False, "snow"),
+        ("ледяной дождь", "", False, "rain_evening"),
+        ("сильный ледяной дождь", "", False, "rain_evening"),
+        ("ледяная морось", "", False, "rain_evening"),
+        ("сильная ледяная морось", "", False, "rain_evening"),
+        ("сильный дождь", "", False, "rain_evening"),
+        ("сильный ливень", "", False, "rain_evening"),
+        ("порывы до 22 м/с", "", True, "strong_wind"),
+        ("ветер до 14 м/с", "", True, "strong_wind"),
+        ("сильный дождь, ветер до 14 м/с", "", True, "strong_wind"),
+        ("гроза с градом, порывы до 22 м/с", "", True, "strong_wind"),
+        ("сильный снег, порывы до 22 м/с", "", True, "heavy_snow"),
+        ("сильный снег", "Балтийск: 5/1 °C • порывы до 22 м/с\n", True, "heavy_snow"),
+        ("ледяной дождь", "Шторм ожидается.\n", True, "strong_wind"),
+        ("сильный снег", "Шторма не будет.\n", False, "snow"),
+        ("сильный снег", "Порывы до 22 м/с не ожидаются.\n", False, "snow"),
+        ("гроза", "⚠️ Штормовое: гроза возможна.\n", False, "overcast"),
+        ("ледяной дождь", "Балтийск: 5/1 °C • порывы до 14 м/с\n", False, "rain_evening"),
+        ("гроза", "Шторм возможен.\n", False, "overcast"),
+        ("сильный дождь", "⚠️ Нюанс: проверьте порывы до 22 м/с.\n", False, "rain_evening"),
+        ("сильный снег", "📻 <b>Астрособытия</b>\nШторм ожидается.\n", False, "snow"),
+    )
+    from PIL import Image
+    with TemporaryDirectory() as tmp:
+        for i, (reason, extra, wind_hazard, scenario) in enumerate(cases):
+            message = base + f"⚠️ Штормовое предупреждение: {reason}.\n" + extra + "#Калининград\n"
+            facts = extract_kld_cover_facts(message, post_type="evening")
+            assert facts["weather"]["wind_hazard"] is wind_hazard, (reason, extra, facts)
+            assert facts["weather"]["hazard_reasons"] == reason.split(", "), facts
+            selected, asset, pool = select_curated_asset(facts, post_type="evening", source_text=message)
+            assert selected == scenario and asset in pool, (reason, extra, selected)
+            output = Path(tmp) / f"typed_{i}.png"
+            rendered = render_kld_informative_cover(message, post_type="evening", output_path=output)
+            assert rendered["curated_scenario"] == scenario
+            assert rendered["facts"] == facts["facts"]
+            assert rendered["actual_values"] == facts["actual_values"]
+            assert validate_kld_cover_semantics(message, rendered, post_type="evening")["valid"]
+            with Image.open(output) as image:
+                assert image.size == (1080, 1350)
+                assert image.info["curated_asset_id"] == rendered["curated_asset_id"]
+            tampered = json.loads(json.dumps(rendered, ensure_ascii=False))
+            tampered["weather"]["wind_hazard"] = not wind_hazard
+            assert not validate_kld_cover_semantics(message, tampered, post_type="evening")["valid"]
+            tampered = json.loads(json.dumps(rendered, ensure_ascii=False))
+            tampered["curated_scenario"] = "clear" if scenario != "clear" else "strong_wind"
+            assert not validate_kld_cover_semantics(message, tampered, post_type="evening")["valid"]
+    # A negated/uncertain warning must not enter the typed route at all.
+    for reason in ("гроза не ожидается", "гроза возможна", "предупреждение отменено"):
+        message = base + f"⚠️ Штормовое предупреждение: {reason}.\n#Калининград"
+        assert not extract_kld_cover_facts(message, post_type="evening")["weather"].get("hazard_reasons")
+    # Seasonal rule is preserved: a dry thunder warning in Dec-Mar uses the winter overcast pool.
+    for date, expected in (("02.12.2026", "winter_overcast"), ("15.03.2026", "winter_overcast"),
+                           ("27.11.2026", "overcast"), ("10.07.2026", "overcast")):
+        message = (base.replace("27.11.2026", date)
+                   + "⚠️ Штормовое предупреждение: гроза.\n#Калининград\n")
+        facts = extract_kld_cover_facts(message, post_type="evening")
+        selected, asset, pool = select_curated_asset(facts, post_type="evening", source_text=message)
+        assert selected == expected and asset in pool, (date, selected)
+        with TemporaryDirectory() as tmp:
+            rendered = render_kld_informative_cover(message, post_type="evening", output_path=Path(tmp) / "s.png")
+        assert rendered["curated_scenario"] == expected
+        assert validate_kld_cover_semantics(message, rendered, post_type="evening")["valid"]
+    morning = extract_kld_cover_facts(base + "⚠️ Штормовое предупреждение: сильный снег.\n", post_type="morning")
+    assert "hazard_reasons" not in morning["weather"]
+
+
+def p0b_marine_advisory_is_not_thunderstorm_evidence() -> None:
+    advisory = (
+        "🏄 Водные активности: безопасность SUP, сёрфа, кайта, винга и виндсёрфинга "
+        "на конкретном споте не подтверждена; рекомендаций к выходу нет. "
+        "Проверьте местный ветер, порывы, направление относительно берега, "
+        "волны, грозу и время данных."
+    )
+    checklist = advisory.split(". ", 1)[1]
+    for post_type, period in (("evening", "завтра"), ("morning", "сегодня")):
+        for condition, display, scenario in (
+            ("☀️ ясно", "none", "winter_clear"),
+            ("🌧 дождь", "rain", "rain_evening" if post_type == "evening" else "rain_day"),
+            ("❄️ снег", "snow", "snow"),
+        ):
+            base = (
+                f"<b>🌅 Калининградская область {period} (02.12.2026)</b>\n"
+                f"🏙 Калининград — 6/1 °C • {condition} • 💨 3.3 м/с • порывы до 7 м/с\n"
+            )
+            control = extract_kld_cover_facts(base, post_type=post_type)
+            message = base + advisory + "\n#Калининград\n"
+            facts = extract_kld_cover_facts(message, post_type=post_type)
+            weather = facts["weather"]
+            assert not weather["thunderstorm"] and not weather["severe_weather"], (post_type, condition, weather)
+            assert not weather["evidence"]["thunderstorm"]
+            assert weather["precipitation_display"] == display
+            assert facts["facts"] == control["facts"]
+            assert facts["actual_values"] == control["actual_values"]
+            selected, asset, pool = select_curated_asset(facts, post_type=post_type, source_text=message)
+            assert selected == scenario and asset in pool, (post_type, condition, selected)
+            rendered = dict(facts, curated_scenario=selected, curated_asset_id=asset)
+            assert validate_kld_cover_semantics(message, rendered, post_type=post_type)["valid"]
+            tampered = json.loads(json.dumps(rendered, ensure_ascii=False))
+            tampered["weather"]["thunderstorm"] = True
+            tampered["weather"]["severe_weather"] = True
+            assert not validate_kld_cover_semantics(message, tampered, post_type=post_type)["valid"]
+
+        # Only the checklist clause is excluded: not the entire line, not all
+        # marine text, and not an independent confirmed warning on that line.
+        for text, expected in (
+            (advisory, False),
+            (checklist, False),
+            ("<b>" + checklist.replace("местный ветер", "местный  ветер") + "</b>", False),
+            ("⚠️ " + checklist.upper(), False),
+            (advisory + " Гроза ожидается.", True),
+            ("Гроза ожидается. " + advisory, True),
+            (advisory + "\nБалтийск: 6/1 °C • ⛈ гроза", True),
+            (advisory + "\nГрозы не будет.", False),
+            (advisory + "\nГроза возможна.", False),
+            (advisory + "\nРиск грозы невысок.", False),
+            ("Проверьте прогноз: гроза ожидается.", True),
+        ):
+            facts = extract_kld_cover_facts(text, post_type=post_type)
+            assert facts["weather"]["thunderstorm"] is expected, (post_type, text, facts)
+        wind = extract_kld_cover_facts(advisory + "\nПорывы до 22 м/с.", post_type=post_type)
+        assert wind["weather"]["storm_gust"] and wind["weather"]["severe_weather"]
+        assert not wind["weather"]["thunderstorm"]
+        assert select_curated_asset(wind, post_type=post_type)[0] == "strong_wind"
+
+    # P0-B's exact typed warning must still carry the real thunderstorm even
+    # when the ordinary marine checklist is present in the same post.
+    message = (
+        "<b>🌅 Калининградская область завтра (02.12.2026)</b>\n"
+        "⚠️ Штормовое предупреждение: гроза.\n"
+        "🏙 Калининград — 6/1 °C • 💨 3.3 м/с • порывы до 7 м/с\n"
+        + advisory + "\n#Калининград\n"
+    )
+    facts = extract_kld_cover_facts(message, post_type="evening")
+    assert facts["weather"]["hazard_reasons"] == ["гроза"]
+    assert facts["weather"]["thunderstorm"] and not facts["weather"]["wind_hazard"]
+    assert facts["facts"][0] == "ГРОЗА"
+    assert select_curated_asset(facts, post_type="evening", source_text=message)[0] == "winter_overcast"
+
 
 def invalid_local_cover_is_not_sent_and_text_remains_nonblocking() -> None:
     with TemporaryDirectory() as tmp:
@@ -2476,7 +2658,10 @@ TESTS = [
     local_cover_semantic_validation_blocks_tampering,
     local_cover_variants_rotate_across_adjacent_dates,
     curated_overlay_safe_zones_cover_all_assets,
+    curated_astronomical_sunset_time_is_not_a_scene,
     curated_slush_requires_mixed_near_freezing,
+    p0b_typed_hazard_curated_scenario,
+    p0b_marine_advisory_is_not_thunderstorm_evidence,
     invalid_local_cover_is_not_sent_and_text_remains_nonblocking,
     second_backend_runs_after_pollinations_exhaustion_with_diagnostics,
     semantic_rejection_rotates_to_next_candidate,
