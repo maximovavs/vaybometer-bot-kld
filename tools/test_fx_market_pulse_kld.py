@@ -95,7 +95,9 @@ def kld_market_pulse_is_compact() -> None:
     assert "Инфо-ориентир, не инвестрекомендация." in block
     assert "(" not in block
     text = pulse.inject_market_pulse("💱 <b>Курсы ЦБ РФ на 27.06</b>", block)
-    assert "#Калининград #курсы_валют #рынки" in text
+    # E1-R1 FX taxonomy footer.
+    assert text.rstrip().endswith("\n#Калининград #КурсыВалют #Рынки")
+    assert "#курсы_валют" not in text
 
 
 def main() -> None:

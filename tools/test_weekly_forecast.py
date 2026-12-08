@@ -112,7 +112,11 @@ def test_weekly_forecast_structure_without_optional_config() -> None:
     assert "03.07 03.07" not in text
     assert "01.07 20:13–22:33" in text
     assert "03.07 17:15–04.07 00:00" in text
-    assert "утреннюю проверку ветра" in text
+    # E1-R1 editorial contract: the rain/gust-gated buffer line has no time-of-day window and
+    # no Kp/VoC scheduling line. The weekly footer is unchanged (KLD weekly taxonomy deferred).
+    assert "• оставлять буфер на дорогу и проверять ветер перед выходом;" in text
+    assert "утренн" not in "\n".join(l for l in text.splitlines() if l.startswith("•"))
+    assert "не перегружать дни" not in text and "планировать на утро" not in text
     assert "Балтику планировать по фактическому ветру и волне." in text
     assert text.splitlines()[-1] == "#Калининград #вайбнедели #погода #Балтика #астропогода"
     assert not any(phrase in text.lower() for phrase in FORBIDDEN)
