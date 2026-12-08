@@ -448,15 +448,17 @@ def _lunar_lines(start: date, lunar_data: dict[str, Any] | None, astro_events: l
 
 
 def _plan_lines(metrics: dict[str, Any], poor_air: bool, elevated_kp: bool, lunar_lines: list[str]) -> list[str]:
-    lines = ["• важное и активное планировать на утро;"]
-    if metrics.get("rain") or isinstance(metrics.get("gust_max"), (int, float)) and metrics["gust_max"] >= 10:
-        lines.append("• оставлять буфер на дорогу и утреннюю проверку ветра;")
+    # E1: no unconditional time-of-day windows or favourable defaults, and no scheduling
+    # advice derived from Kp or lunar VoC. Guidance needs complete weekly coverage
+    # (metrics={} when coverage is incomplete); existing rain/gust threshold is unchanged.
+    if not metrics:
+        lines = ["• ориентироваться на ежедневные прогнозы: полный недельный прогноз пока не собран;"]
     else:
-        lines.append("• держать гибкое окно для прогулок у воды;")
+        lines = ["• решения по конкретным дням сверять с ежедневными прогнозами;"]
+        if metrics.get("rain") or isinstance(metrics.get("gust_max"), (int, float)) and metrics["gust_max"] >= 10:
+            lines.append("• оставлять буфер на дорогу и проверять ветер перед выходом;")
     if poor_air:
         lines.append("• при пыли/дымке сокращать активность на улице;")
-    if elevated_kp or any("VoC" in line for line in lunar_lines):
-        lines.append("• не перегружать дни с нестабильным фоном, важное подтверждать дважды;")
     lines.append("• Балтику планировать по фактическому ветру и волне.")
     return lines[:5]
 

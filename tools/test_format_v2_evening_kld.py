@@ -1667,6 +1667,11 @@ def main() -> None:
         check()
         print(f"PASS {check.__name__}")
     print(f"OK: {len(checks)} KLD evening FORMAT_V2 checks passed")
+    # E1-R1 editorial regressions run inside this canonical CI step (workflow YAML unchanged).
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import test_e1_editorial_kld
+
+    test_e1_editorial_kld.main()
 
 
 if __name__ == "__main__":

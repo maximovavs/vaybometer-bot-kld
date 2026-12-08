@@ -1645,6 +1645,35 @@ class _TodayPatch:
         return False
 
 
+# E1 hashtag taxonomy for the final FORMAT_V2 daily post. Region, rubric and day are
+# fixed; #Балтика needs a published sea-temperature fact (🌊 … N°C). Weather-event
+# tags (rain, storm, fog, thunder, snow, wind) are deferred: the image pipeline reads the
+# whole final text, footer included, and those words would change visual facts.
+_KLD_SEA_TEMP_RE = re.compile(r"🌊[^\n]*?\d+(?:[.,]\d+)?\s*°\s*[CС]", re.I)
+_KLD_HASHTAG_LINE_RE = re.compile(r"^#[^\s#<>]+(?:\s+#[^\s#<>]+)*$")
+
+
+def _kld_daily_hashtags(text: str, mode: str) -> str:
+    body = [line for line in str(text or "").splitlines() if not _KLD_HASHTAG_LINE_RE.match(line.strip())]
+    tags = ["#Калининград", "#Погода", "#Сегодня" if str(mode or "").startswith("morn") else "#Завтра"]
+    if any(_KLD_SEA_TEMP_RE.search(_plain(line)) for line in body):
+        tags.append("#Балтика")
+    return " ".join(tags)
+
+
+def _kld_apply_hashtag_taxonomy(text: str, mode: str) -> str:
+    """Replace the last hashtag-only line in place and drop any other; append one if none."""
+    lines = str(text or "").splitlines()
+    tag_idx = [i for i, line in enumerate(lines) if _KLD_HASHTAG_LINE_RE.match(line.strip())]
+    tags = _kld_daily_hashtags(text, mode)
+    if not tag_idx:
+        return "\n".join(lines).rstrip() + "\n" + tags
+    last = tag_idx[-1]
+    out = [line for i, line in enumerate(lines) if i not in tag_idx[:-1]]
+    out[last - len(tag_idx[:-1])] = tags
+    return "\n".join(out)
+
+
 async def main() -> None:
     parser = argparse.ArgumentParser(description="Safe post builder for Kaliningrad VayboMeter")
     parser.add_argument("--mode", choices=["morning", "evening"], default=os.getenv("POST_MODE", "evening"))
@@ -1738,6 +1767,7 @@ async def main() -> None:
         if not mode.startswith("morn"):
             from format_v2 import _preserve_kld_evening_warning
             final_text = _preserve_kld_evening_warning(final_text, raw_msg or legacy_result.text)
+        final_text = _kld_apply_hashtag_taxonomy(final_text, mode)
         if final_text != final_result.text:
             final_result = type(final_result)(text=final_text, issues=final_result.issues)
         final_label = "FORMAT_V2 MESSAGE"

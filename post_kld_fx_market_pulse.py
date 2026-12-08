@@ -199,10 +199,14 @@ def build_market_pulse_block() -> str:
     return "📊 <b>Пульс рынков</b>\n" + "\n".join(items) + "\n<i>Инфо-ориентир, не инвестрекомендация.</i>"
 
 
+# E1 FX taxonomy: region + rubric tags in CamelCase, one footer line.
+FX_HASHTAGS = "#Калининград #КурсыВалют #Рынки"
+
+
 def inject_market_pulse(fx_text: str, block: str) -> str:
     if not block or "<b>Market Pulse</b>" in fx_text or "<b>Пульс рынков</b>" in fx_text:
         return fx_text
-    return fx_text.rstrip() + "\n\n" + block + "\n\n#Калининград #курсы_валют #рынки"
+    return fx_text.rstrip() + "\n\n" + block + "\n\n" + FX_HASHTAGS
 
 
 def _force_publish(to_test: bool) -> bool:

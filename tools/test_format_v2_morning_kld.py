@@ -1043,7 +1043,12 @@ def kld_morning_production_3ms_gust6_keeps_editorial_layers_consistent() -> None
                 os.environ[name] = value
 
     low = text.lower()
-    assert "обычные дела и прогулки можно планировать свободно" in low
+    # E1-R1 editorial contract: the WARM voice keeps its bank index but no longer
+    # promises a free day (was "обычные дела и прогулки можно планировать свободно").
+    # E1-R1 closure (F1): same WARM index, no reference to where other lines are.
+    assert "по температуре день тёплый." in low
+    assert "выше" not in [l for l in low.splitlines() if l.startswith("💬")][0]
+    assert "планировать свободно" not in low
     assert "поправки на маршрут" not in low
     assert "ветер требует поправки" not in low
     assert "порывы требуют поправки" not in low
