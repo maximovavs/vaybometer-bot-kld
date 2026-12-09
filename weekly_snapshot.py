@@ -15,6 +15,32 @@ import urllib.parse
 import zipfile
 
 SCHEMA_VERSION = 1
+WIND_EVIDENCE_CONTRACT = "kld-weekly-aligned-ms-v1"
+WINDY_DAY_GUST_MS = 10.0
+
+
+def nonnegative_wind_ms(value: object) -> float | None:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    try:
+        numeric = float(value)
+    except OverflowError:
+        return None
+    return numeric if math.isfinite(numeric) and numeric >= 0 else None
+
+
+def _validated_wind_delta_inputs(snapshot):
+    if snapshot.get("wind_evidence_contract") != WIND_EVIDENCE_CONTRACT:
+        return None
+    wind = nonnegative_wind_ms(snapshot.get("max_wind_ms"))
+    gust = nonnegative_wind_ms(snapshot.get("max_gust_ms"))
+    days = snapshot.get("windy_day_count")
+    if wind is None or gust is None or type(days) is not int or not 0 <= days <= 7:
+        return None
+    if (days > 0) != (gust >= WINDY_DAY_GUST_MS):
+        return None
+    return days, gust
+
 
 def _iso_utc_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -31,14 +57,16 @@ def _mean(values: list[float]) -> float | None:
 
 def build_snapshot_candidate(*, region: str, week_start: date, weather_days: list[dict[str, Any]],
     weather_coverage_days: int, weather_coverage_complete: bool, sea_temps: list[float],
-    expected_sea_samples: int, generated_at_utc: str | None = None) -> dict[str, Any] | None:
+    expected_sea_samples: int, generated_at_utc: str | None = None, wind_evidence_contract: str | None = None) -> dict[str, Any] | None:
     expected_dates=[(week_start+timedelta(days=i)).isoformat() for i in range(7)]
     returned=[str(item.get("date") or "")[:10] for item in weather_days if isinstance(item,dict)]
     if not weather_coverage_complete or weather_coverage_days!=7 or returned!=expected_dates: return None
     highs=[float(x["tmax"]) for x in weather_days if _is_number(x.get("tmax"))]
     lows=[float(x["tmin"]) for x in weather_days if _is_number(x.get("tmin"))]
-    winds=[float(x["wind"]) for x in weather_days if _is_number(x.get("wind"))]
-    gusts=[float(x["gust"]) for x in weather_days if _is_number(x.get("gust"))]
+    winds = [nonnegative_wind_ms(row.get("wind")) for row in weather_days]
+    gusts = [nonnegative_wind_ms(row.get("gust")) for row in weather_days]
+    wind_complete = all(value is not None for value in winds)
+    gust_complete = all(value is not None for value in gusts)
     rain=[x.get("rainy") for x in weather_days]
     precip=[float(x["precip_sum"]) for x in weather_days if _is_number(x.get("precip_sum"))]
     mean_low=_mean(lows) if len(lows)==7 else None; mean_high=_mean(highs) if len(highs)==7 else None
@@ -52,8 +80,10 @@ def build_snapshot_candidate(*, region: str, week_start: date, weather_days: lis
         "thermal_midpoint_c":(mean_low+mean_high)/2 if mean_low is not None and mean_high is not None else None,
         "rainy_day_count":sum(1 for flag in rain if flag is True) if all(isinstance(flag,bool) for flag in rain) else None,
         "precipitation_sum_mm":sum(precip) if len(precip)==7 else None,
-        "windy_day_count":sum(1 for v in gusts if v>=10.0) if len(gusts)==7 else None,
-        "max_wind_ms":max(winds) if len(winds)==7 else None,"max_gust_ms":max(gusts) if len(gusts)==7 else None,
+        "windy_day_count":sum(1 for v in gusts if v>=WINDY_DAY_GUST_MS) if gust_complete else None,
+        "max_wind_ms":max(winds) if wind_complete else None,"max_gust_ms":max(gusts) if gust_complete else None,
+        **({"wind_evidence_contract": WIND_EVIDENCE_CONTRACT}
+           if wind_complete and gust_complete and wind_evidence_contract == WIND_EVIDENCE_CONTRACT else {}),
         "sea_expected_sample_count":int(expected_sea_samples),"sea_sample_count":len(sea),
         "sea_min_c":min(sea) if sea_complete else None,"sea_max_c":max(sea) if sea_complete else None,
         "sea_mean_c":_mean(sea) if sea_complete else None,"regime_key":None,
@@ -75,10 +105,11 @@ def validate_snapshot(payload: Any, *, region: str, expected_week_start: str | N
         if payload.get("production_authority") is not True or not isinstance(mid,int) or isinstance(mid,bool) or mid<=0: return False
         if not str(payload.get("published_at_utc") or "").strip(): return False
     for key in ("weekly_min_c","weekly_max_c","mean_daily_low_c","mean_daily_high_c","thermal_midpoint_c",
-                "precipitation_sum_mm","max_wind_ms","max_gust_ms","sea_min_c","sea_max_c","sea_mean_c"):
+                "precipitation_sum_mm","sea_min_c","sea_max_c","sea_mean_c"):
         value=payload.get(key)
         if value is not None and not _is_number(value): return False
-    for key in ("rainy_day_count","windy_day_count"):
+    # Invalid optional wind metrics must not discard the independent snapshot facts.
+    for key in ("rainy_day_count",):
         value=payload.get(key)
         if value is not None and (not isinstance(value,int) or isinstance(value,bool) or not 0<=value<=7): return False
     return True
@@ -111,20 +142,24 @@ def derive_delta(current: dict[str, Any] | None, previous: dict[str, Any] | None
         d=cr-pr
         if d>=2: out["rain"]={"direction":"wetter","delta":d,"score":abs(d)/2}
         elif d<=-2: out["rain"]={"direction":"drier","delta":d,"score":abs(d)/2}
-    cw,pw=current.get("windy_day_count"),previous.get("windy_day_count"); cg,pg=current.get("max_gust_ms"),previous.get("max_gust_ms")
-    count_dir=None; count_delta=None
-    if isinstance(cw,int) and isinstance(pw,int):
-        count_delta=cw-pw
-        if count_delta>=2: count_dir="windier"
-        elif count_delta<=-2: count_dir="calmer"
-    gust_dir=None; gust_delta=None
-    if _is_number(cg) and _is_number(pg):
-        gust_delta=float(cg)-float(pg)
-        if gust_delta>=3: gust_dir="windier"
-        elif gust_delta<=-3: gust_dir="calmer"
-    if count_dir and gust_dir and count_dir!=gust_dir: out["wind"]={"direction":"mixed","delta":count_delta,"gust_delta":gust_delta,"score":1.0}
-    elif count_dir: out["wind"]={"direction":count_dir,"delta":count_delta,"gust_delta":gust_delta,"score":abs(float(count_delta))/2}
-    elif gust_dir: out["wind"]={"direction":gust_dir,"delta":count_delta,"gust_delta":gust_delta,"score":abs(float(gust_delta))/3}
+    current_wind = _validated_wind_delta_inputs(current)
+    previous_wind = _validated_wind_delta_inputs(previous)
+    if current_wind is not None and previous_wind is not None:
+        cw, cg = current_wind
+        pw, pg = previous_wind
+        count_dir=None; count_delta=None
+        if isinstance(cw,int) and isinstance(pw,int):
+            count_delta=cw-pw
+            if count_delta>=2: count_dir="windier"
+            elif count_delta<=-2: count_dir="calmer"
+        gust_dir=None; gust_delta=None
+        if _is_number(cg) and _is_number(pg):
+            gust_delta=float(cg)-float(pg)
+            if gust_delta>=3: gust_dir="windier"
+            elif gust_delta<=-3: gust_dir="calmer"
+        if count_dir and gust_dir and count_dir!=gust_dir: out["wind"]={"direction":"mixed","delta":count_delta,"gust_delta":gust_delta,"score":1.0}
+        elif count_dir: out["wind"]={"direction":count_dir,"delta":count_delta,"gust_delta":gust_delta,"score":abs(float(count_delta))/2}
+        elif gust_dir: out["wind"]={"direction":gust_dir,"delta":count_delta,"gust_delta":gust_delta,"score":abs(float(gust_delta))/3}
     sea_complete=(current.get("sea_expected_sample_count",0)>0 and current.get("sea_sample_count")==current.get("sea_expected_sample_count") and previous.get("sea_sample_count")==previous.get("sea_expected_sample_count"))
     cs,ps=current.get("sea_mean_c"),previous.get("sea_mean_c")
     if sea_complete and _is_number(cs) and _is_number(ps):

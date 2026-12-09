@@ -26,6 +26,11 @@ from weekly_cover import RENDERER_VERSION as WEEKLY_COVER_VERSION, render_weekly
 
 
 WEATHER = {
+    "daily_units": {
+        "wind_speed_10m_max": "m/s",
+        "wind_gusts_10m_max": "m/s",
+        "precipitation_probability_max": "%",
+    },
     "daily": {
         "time": [
             "2026-07-01",
@@ -99,8 +104,8 @@ def test_weekly_forecast_structure_without_optional_config() -> None:
     assert "Серф:" in text
     assert "SUP: безопасность по спотам и времени не подтверждена; выход без локальной проверки не планировать." in text
     assert "SUP: короткие окна" not in text
-    assert "Кайт/винг/винд: только опытным; проверять порывы и направление." in text
-    assert "Серф: по фактической волне; Балтика быстро меняется." in text
+    assert "Кайт/винг/винд: безопасность по спотам и времени не подтверждена; выход без локальной проверки не планировать." in text
+    assert "Серф: безопасность по спотам и времени не подтверждена; выход без локальной проверки не планировать." in text
     assert "🏭 Воздух сейчас" in text
     assert "Текущий снимок воздуха:" in text
     assert "🧲 Космопогода сейчас" in text
@@ -273,8 +278,8 @@ def test_weekly_water_safety_no_positive_sup_without_spot_evidence() -> None:
         assert len(lines) == 3
         assert "SUP: безопасность по спотам и времени не подтверждена" in lines[0]
         assert "SUP: короткие окна" not in "\n".join(lines)
-        assert "Кайт/винг/винд: только опытным; проверять порывы" in lines[1]
-        assert "Балтика быстро меняется" in lines[2]
+        assert "Кайт/винг/винд: безопасность по спотам и времени не подтверждена" in lines[1]
+        assert "Серф: безопасность по спотам и времени не подтверждена" in lines[2]
     assert "SUP: безопасность по спотам и времени не подтверждена" in _base_text()
 
 
@@ -418,14 +423,14 @@ def _snapshot_days_fixture(*, temp_shift: float = 0.0, rainy_days: int = 2, wind
 def _snapshot_candidate_fixture(**kwargs) -> dict:
     return snapshot_module.build_snapshot_candidate(region="kld",week_start=date(2026,7,6),weather_days=_snapshot_days_fixture(**kwargs),
         weather_coverage_days=7,weather_coverage_complete=True,sea_temps=[20.0]*len(weekly_module.SEA_POINTS),
-        expected_sea_samples=len(weekly_module.SEA_POINTS),generated_at_utc="2026-07-04T20:00:00Z")
+        expected_sea_samples=len(weekly_module.SEA_POINTS),wind_evidence_contract=snapshot_module.WIND_EVIDENCE_CONTRACT,generated_at_utc="2026-07-04T20:00:00Z")
 
 def _previous_candidate(**kwargs) -> dict:
     from datetime import timedelta
     days=[dict(day,date=(date(2026,6,29)+timedelta(days=i)).isoformat()) for i,day in enumerate(_snapshot_days_fixture(**kwargs))]
     return snapshot_module.build_snapshot_candidate(region="kld",week_start=date(2026,6,29),weather_days=days,
         weather_coverage_days=7,weather_coverage_complete=True,sea_temps=[18.0]*len(weekly_module.SEA_POINTS),
-        expected_sea_samples=len(weekly_module.SEA_POINTS),generated_at_utc="2026-06-27T20:00:00Z")
+        expected_sea_samples=len(weekly_module.SEA_POINTS),wind_evidence_contract=snapshot_module.WIND_EVIDENCE_CONTRACT,generated_at_utc="2026-06-27T20:00:00Z")
 
 def _auth(candidate: dict, mid: int = 101) -> dict:
     return snapshot_module.finalize_snapshot(candidate,mid,published_at_utc="2026-07-04T20:05:00Z")
@@ -574,9 +579,23 @@ def test_weekly_snapshot_workflow_contract_is_production_only_and_30_days() -> N
     assert "weekly-snapshot-kld-" in workflow and "canonical-exists" in workflow
 
 
+def test_weekly_marine_safety_r1() -> None:
+    import runpy
+    suite = runpy.run_path(str(ROOT / "tools" / "test_weekly_marine_safety_r1.py"), run_name="kld_weekly_marine_ci")
+    for check in suite["TESTS"]:
+        check()
+
+
 def test_weekly_prepared_payload_in_canonical_suite() -> None:
     import runpy
     suite = runpy.run_path(str(ROOT / "tools" / "test_weekly_prepared_payload.py"), run_name="kld_weekly_prepared_ci")
+    for check in suite["TESTS"]:
+        check()
+
+
+def test_weekly_wind_evidence_r2() -> None:
+    import runpy
+    suite = runpy.run_path(str(ROOT / "tools" / "test_weekly_wind_evidence_r2.py"))
     for check in suite["TESTS"]:
         check()
 
@@ -608,6 +627,8 @@ def main() -> None:
         test_weekly_water_safety_no_positive_sup_without_spot_evidence,
         test_weekly_water_safety_incomplete_weather_does_not_restore_sup_windows,
         test_weekly_prepared_payload_in_canonical_suite,
+        test_weekly_marine_safety_r1,
+        test_weekly_wind_evidence_r2,
     )
     for check in checks:
         check()
