@@ -1672,6 +1672,12 @@ def main() -> None:
     import test_e1_editorial_kld
 
     test_e1_editorial_kld.main()
+    import test_kld_storm_marine_r1
+
+    test_kld_storm_marine_r1.main()
+    import test_kld_storm_marine_r2
+
+    test_kld_storm_marine_r2.main()
 
 
 if __name__ == "__main__":

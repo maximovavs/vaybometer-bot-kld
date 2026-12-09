@@ -1376,24 +1376,45 @@ def _fetch_wave_for_tomorrow(
             "timezone": tz_obj.name,
         }
 
+        # Marine API timestamps are local to the requested timezone, unlike
+        # the UTC weather payload. Keep original indices and require the slot.
+        from zoneinfo import ZoneInfo
+
+        target = pendulum.now(tz_obj).add(days=1).date()
+        local_tz = ZoneInfo(tz_obj.name)
         r = requests.get(url, params=params, timeout=10)
         r.raise_for_status()
         j = r.json()
         hourly = j.get("hourly") or {}
-        times = [pendulum.parse(t) for t in (hourly.get("time") or []) if t]
-        idx = _nearest_index_for_day(
-            times,
-            pendulum.now(tz_obj).add(days=1).date(),
-            prefer_hour,
-            tz_obj,
-        )
-        if idx is None:
+        times = hourly.get("time") or []
+        if not isinstance(times, list):
             return None, None
-        h = hourly.get("wave_height") or []
-        p = hourly.get("wave_period") or []
-        w_h = float(h[idx]) if idx < len(h) and h[idx] is not None else None
-        w_t = float(p[idx]) if idx < len(p) and p[idx] is not None else None
-        return w_h, w_t
+        matches = []
+        for i, raw in enumerate(times):
+            try:
+                stamp = dt.datetime.fromisoformat(raw)
+                if stamp.tzinfo is None:
+                    stamp = stamp.replace(tzinfo=local_tz)
+                stamp = stamp.astimezone(local_tz)
+            except (TypeError, ValueError):
+                continue
+            if (stamp.date() == target and stamp.hour == prefer_hour
+                    and not (stamp.minute or stamp.second or stamp.microsecond)):
+                matches.append(i)
+        if len(matches) != 1:
+            return None, None
+        idx = matches[0]
+
+        def value(key: str) -> Optional[float]:
+            arr = hourly.get(key)
+            if not isinstance(arr, list) or idx >= len(arr):
+                return None
+            raw = arr[idx]
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                return None
+            return float(raw) if math.isfinite(raw) and raw >= 0 else None
+
+        return value("wave_height"), value("wave_period")
     except Exception as e:
         logging.warning("marine fetch failed: %s", e)
         return None, None
@@ -1405,91 +1426,16 @@ def _water_highlights(
     tz_obj: pendulum.Timezone,
     sst_hint: Optional[float] = None,
 ) -> Optional[str]:
-    wm = get_weather(la, lo) or {}
-    wind_ms, wind_dir, _, _ = pick_tomorrow_header_metrics(wm, tz_obj)
-    wave_h, _ = _fetch_wave_for_tomorrow(la, lo, tz_obj)
-
-    def _gust_at_noon(wm_: Dict[str, Any], tz_: pendulum.Timezone) -> Optional[float]:
-        hourly = wm_.get("hourly") or {}
-        times = _hourly_times(wm_)
-        idx = _nearest_index_for_day(
-            times,
-            pendulum.now(tz_).add(days=1).date(),
-            12,
-            tz_,
-        )
-        arr = _pick(hourly, "windgusts_10m", "wind_gusts_10m", "wind_gusts", default=[])
-        if idx is not None and idx < len(arr):
-            try:
-                return kmh_to_ms(float(arr[idx]))
-            except Exception:
-                return None
-        return None
-
-    gust = _gust_at_noon(wm, tz_obj)
-
-    wind_val = float(wind_ms) if isinstance(wind_ms, (int, float)) else None
-    gust_val = float(gust) if isinstance(gust, (int, float)) else None
-    card = _cardinal(float(wind_dir)) if isinstance(wind_dir, (int, float)) else None
-    shore, shore_src = _shore_class(city, float(wind_dir) if isinstance(wind_dir, (int, float)) else None)
-
-    kite_good = False
-    if wind_val is not None:
-        if KITE_WIND_GOOD_MIN <= wind_val <= KITE_WIND_GOOD_MAX:
-            kite_good = True
-        if shore == "offshore":
-            kite_good = False
-        if gust_val and wind_val and (gust_val / max(wind_val, 0.1) > KITE_GUST_RATIO_BAD):
-            kite_good = False
-        if wave_h is not None and wave_h >= KITE_WAVE_WARN:
-            kite_good = False
-
-    sup_good = False
-    if wind_val is not None:
-        if (wind_val <= SUP_WIND_GOOD_MAX) and (wave_h is None or wave_h <= SUP_WAVE_GOOD_MAX):
-            sup_good = True
-        if shore == "offshore" and wind_val >= OFFSHORE_SUP_WIND_MIN:
-            sup_good = False
-
-    surf_good = False
-    if wave_h is not None:
-        if SURF_WAVE_GOOD_MIN <= wave_h <= SURF_WAVE_GOOD_MAX and (wind_val is None or wind_val <= SURF_WIND_MAX):
-            surf_good = True
-
-    goods: List[str] = []
-    if kite_good:
-        goods.append("Кайт/Винг/Винд")
-    if sup_good:
-        goods.append("SUP")
-    if surf_good:
-        goods.append("Сёрф")
-
-    if not goods:
-        if DEBUG_WATER:
-            logging.info(
-                "WATER[%s]: no good. wind=%s dir=%s wave_h=%s gust=%s shore=%s",
-                city,
-                wind_val,
-                wind_dir,
-                wave_h,
-                gust_val,
-                shore,
-            )
-        return None
-
-    sst = sst_hint if isinstance(sst_hint, (int, float)) else get_sst(la, lo)
-    suit_txt = wetsuit_hint_by_sst(sst)
-    suit_part = f" • {suit_txt}" if suit_txt else ""
-
-    dir_part = f" ({card}/{shore})" if card or shore else ""
-    spot_part = (
-        f" @{shore_src}"
-        if shore_src and shore_src not in (city, f"ENV:SHORE_FACE_{_env_city_key(city)}")
-        else ""
+    # The legacy route must obey the same fail-closed contract as FORMAT_V2.
+    # A city-level point sample or fallback is not a verified spot/time window.
+    # Until such evidence exists, no sport is authorized by this collector.
+    del city, la, lo, tz_obj, sst_hint
+    return (
+        "🏄 Водные активности: безопасность SUP, сёрфа, кайта, винга и виндсёрфинга "
+        "на конкретном споте не подтверждена; рекомендаций к выходу нет. "
+        "Проверьте местный ветер, порывы, направление относительно берега, волны, грозу и время данных."
     )
-    env_mark = " (ENV)" if shore_src and str(shore_src).startswith("ENV:") else ""
 
-    return "🧜‍♂️ Отлично: " + "; ".join(goods) + spot_part + env_mark + dir_part + suit_part
 
 # ───────────── Астроблок ─────────────
 ZODIAC = {
@@ -2163,14 +2109,15 @@ def build_message_morning_compact(
         P.append(visibility_line)
     if sunset_line:
         P.append(sunset_line)
+    # The forecast alert belongs to the weather section, even with SHOW_SPACE off.
+    if storm_line_alert:
+        P.append(storm_line_alert)
     P.append(build_astro_section(date_local=date_local, tz_local=tz_obj.name))
     if SHOW_SPACE:
         P.append(space_line)
         # No network or display change unless separately activated.
         if os.getenv("KLD_GEOMAG_24H_PEAK_ENABLED", "0") == "1":
             P.append(_kld_geomag_24h_peak_line())
-    if storm_line_alert:
-        P.append(storm_line_alert)
     sc_block_parts = [x for x in (sc_line, official_rad) if x]
     if sc_block_parts:
         P.append(" • ".join(sc_block_parts))
@@ -2295,6 +2242,7 @@ def build_message_legacy_evening(
     if temps_sea:
         P.append(f"🌊 <b>{sea_label}</b>")
         medals = ["🥵", "😊", "🙄", "😮‍💨", "🥶"]
+        water_notes: list[str] = []
 
         for i, (city, (d, n, wcx, sst_c)) in enumerate(
             sorted(temps_sea.items(), key=lambda kv: kv[1][0], reverse=True)[:5]
@@ -2320,12 +2268,13 @@ def build_message_legacy_evening(
             try:
                 la, lo = sea_lookup[city]
                 hl = _water_highlights(city, la, lo, tz_obj, sst_c)
-                if hl:
-                    P.append(f"   {hl}")
+                if hl and hl not in water_notes:
+                    water_notes.append(hl)
             except Exception as e:
                 if DEBUG_WATER:
                     logging.exception("water_highlights failed for %s: %s", city, e)
 
+        P.extend(water_notes)
         P.append("———")
 
     temps_oth: Dict[str, Tuple[float, float, int]] = {}
