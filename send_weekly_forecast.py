@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import html
 import json
+import math
 import os
 import re
 import sys
@@ -17,10 +18,13 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+import weather_text
 from editorial_voice import build_weekly_meaning
 from weekly_cover import render_weekly_cover
 from weekly_snapshot import (
+    WIND_EVIDENCE_CONTRACT,
     build_snapshot_candidate as _make_weekly_snapshot,
+    nonnegative_wind_ms,
     derive_delta_lines,
     finalize_snapshot,
     load_snapshot_file,
@@ -81,7 +85,8 @@ def _num(value: Any) -> float | None:
     try:
         if value in (None, "", "н/д"):
             return None
-        return float(str(value).replace(",", "."))
+        number = float(str(value).replace(",", "."))
+        return number if math.isfinite(number) else None
     except Exception:
         return None
 
@@ -223,7 +228,9 @@ def _weather_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _payload_weekly_coverage(payload: dict[str, Any], start: date) -> tuple[int, bool]:
+def _payload_weekly_coverage(
+    payload: dict[str, Any], start: date, *, require_display_units: bool = True,
+) -> tuple[int, bool]:
     expected = [day.isoformat() for day in _week_dates(start)]
     daily = payload.get("daily") if isinstance(payload, dict) else {}
     if not isinstance(daily, dict):
@@ -234,67 +241,307 @@ def _payload_weekly_coverage(payload: dict[str, Any], start: date) -> tuple[int,
     exact_dates = len(returned) == 7 and len(set(returned)) == 7 and returned == expected
     meta = payload.get("_weekly_meta") if isinstance(payload.get("_weekly_meta"), dict) else None
     if meta is not None:
+        units = meta.get("normalized_units")
         exact_dates = (
             exact_dates
             and meta.get("coverage_complete") is True
             and meta.get("weather_code_system") == "wmo"
-            and meta.get("normalized_units", {}).get("wind_speed") == "m/s"
-            and meta.get("normalized_units", {}).get("precipitation") == "mm"
+            and (not require_display_units or (
+                isinstance(units, dict)
+                and units.get("wind_speed") == "m/s"
+                and units.get("precipitation") == "mm"
+            ))
         )
     return coverage_days, exact_dates
 
 
 def _snapshot_weather_days(weather_payload: dict[str, Any], start: date) -> list[dict[str, Any]]:
     rows=_daily_rows(weather_payload,start)
+    winds, gusts = _weekly_wind_samples(weather_payload, start)
+    rain = _weekly_rain_samples(weather_payload, start)
+    amounts = _weekly_precipitation_amounts(weather_payload, start)
     result=[]
     for row in rows:
-        prob=_num(row.get("rain_prob")); code=_num(row.get("code"))
-        if prob is None and code is None:
-            rainy=None
-        else:
-            rainy=(prob is not None and prob>=40) or (code is not None and int(code) in RAIN_CODES)
         result.append({"date":row["date"].isoformat(),"tmax":_num(row.get("tmax")),"tmin":_num(row.get("tmin")),
-            "wind":_num(row.get("wind")),"gust":_num(row.get("gust")),"rainy":rainy,"precip_sum":_num(row.get("precip_sum"))})
+            "wind":winds.get(row["date"]),"gust":gusts.get(row["date"]),"rainy":rain.get(row["date"]),"precip_sum":amounts.get(row["date"])})
     return result
 
 def _build_snapshot_candidate(start: date, weather_payload: dict[str, Any], sea_temps: list[float]) -> dict[str, Any] | None:
-    coverage_days,coverage_complete=_payload_weekly_coverage(weather_payload,start)
-    return _make_weekly_snapshot(region=SNAPSHOT_REGION,week_start=start,weather_days=_snapshot_weather_days(weather_payload,start),
+    # Calendar coverage can support independent snapshot metrics even when wind is unusable.
+    coverage_days, coverage_complete = _payload_weekly_coverage(
+        weather_payload, start, require_display_units=False,
+    )
+    weather_days = _snapshot_weather_days(weather_payload, start)
+    meta = weather_payload.get("_weekly_meta")
+    if isinstance(meta, dict):
+        units = meta.get("normalized_units")
+        if not isinstance(units, dict) or units.get("precipitation") != "mm":
+            for day in weather_days:
+                day["precip_sum"] = None
+    return _make_weekly_snapshot(region=SNAPSHOT_REGION,week_start=start,weather_days=weather_days,
         weather_coverage_days=coverage_days,weather_coverage_complete=coverage_complete,sea_temps=sea_temps,
-        expected_sea_samples=len(SEA_POINTS))
+        expected_sea_samples=len(SEA_POINTS), wind_evidence_contract=WIND_EVIDENCE_CONTRACT)
+
+
+# Same WMO hazard taxonomy as post_common._KLD_EVENING_WMO_HAZARD.
+# A weekly daily code is evidence of a forecast hazard, not an official alert.
+_WEEKLY_WMO_HAZARD = {
+    56: "ледяная морось", 57: "сильная ледяная морось",
+    65: "сильный дождь", 66: "ледяной дождь", 67: "сильный ледяной дождь",
+    75: "сильный снег", 82: "сильный ливень", 86: "сильный снежный ливень",
+    95: "гроза", 96: "гроза с градом", 99: "гроза с градом",
+}
+_WEEKLY_WMO_CODES = {0, 1, 2, 3, 45, 48, 51, 53, 55, 61, 63, 71, 73, 77, 80, 81, 85} | set(_WEEKLY_WMO_HAZARD)
+
+
+def _aligned_weekly_samples(payload, start, names, *, wind=False):
+    daily = payload.get("daily")
+    if not isinstance(daily, dict):
+        return {}
+    dates = daily.get("time") or daily.get("date")
+    if not isinstance(dates, list):
+        return {}
+    meta = payload.get("_weekly_meta", {})
+    if not isinstance(meta, dict):
+        return {}
+    for name in names:
+        values = daily.get(name)
+        if values is not None and values != []:
+            break
+    else:
+        return {}
+    if not isinstance(values, list) or len(values) != len(dates):
+        return {}
+    if wind:
+        units = payload.get("daily_units", {})
+        normalized = meta.get("normalized_units", {})
+        if not isinstance(units, dict) or not isinstance(normalized, dict):
+            return {}
+        if ("wind_speed" in normalized and normalized["wind_speed"] != "m/s"
+                or name in units and units[name] != "m/s"):
+            return {}
+        if units.get(name) != "m/s" and normalized.get("wind_speed") != "m/s":
+            return {}
+    elif meta and meta.get("weather_code_system") != "wmo":
+        return {}
+    # A timestamp-looking alias cannot make the corresponding exact date unique.
+    date_keys = [value[:10] if isinstance(value, str) else None for value in dates]
+    return {day: values[dates.index(key)] for day in _week_dates(start)
+            if (key := day.isoformat()) in dates and date_keys.count(key) == 1}
+
+
+def _weekly_wind_samples(payload, start):
+    def series(names):
+        return {day: nonnegative_wind_ms(value) for day, value in
+                _aligned_weekly_samples(payload, start, names, wind=True).items()}
+
+    return (series(("wind_speed_10m_max", "windspeed_10m_max")),
+            series(("wind_gusts_10m_max", "windgusts_10m_max")))
+
+
+def _weekly_unit_confirmed(payload: dict[str, Any], field: str, normalized_key: str, expected: str) -> bool:
+    """Require at least one explicit unit and reject conflicting declarations."""
+    meta = payload.get("_weekly_meta", {})
+    if not isinstance(meta, dict):
+        return False
+    unit_sources = ((payload.get("daily_units", {}), field),
+                    (meta.get("source_daily_units", {}), field),
+                    (meta.get("normalized_units", {}), normalized_key))
+    declared = [units[key] for units, key in unit_sources
+                if isinstance(units, dict) and key in units]
+    return (all(isinstance(units, dict) for units, _ in unit_sources)
+            and bool(declared) and all(unit == expected for unit in declared))
+
+
+def _weekly_precipitation_amounts(payload: dict[str, Any], start: date) -> dict[date, float | None]:
+    # Amount is independent of the existing WMO-or-probability rain signal.
+    # Validate only the source projection; do not change the snapshot schema.
+    field = "precipitation_sum"
+    if not _weekly_unit_confirmed(payload, field, "precipitation", "mm"):
+        return {}
+    result = {}
+    for day, raw in _aligned_weekly_samples(payload, start, (field,)).items():
+        value = _num(raw) if type(raw) in (int, float) else None
+        result[day] = value if value is not None and value >= 0 else None
+    return result
+
+
+def _weekly_rain_samples(payload: dict[str, Any], start: date) -> dict[date, bool | None]:
+    """Independent, dated rain evidence; unknown/invalid inputs cannot imply a dry day.
+
+    Preserve the existing WMO-or-40% contract, without coercion. Percent is
+    distinct from precipitation amount (mm). A valid positive signal survives
+    an unrelated invalid field; a conflicting or unaligned input cannot be
+    used to infer a negative. Snapshot schema and delta rules are unchanged.
+    """
+    daily = payload.get("daily")
+    meta = payload.get("_weekly_meta", {})
+    if not isinstance(daily, dict) or not isinstance(meta, dict):
+        return {}
+    prob_key = "precipitation_probability_max"
+    code_keys = ("weathercode", "weather_code")
+    probabilities = _aligned_weekly_samples(payload, start, (prob_key,))
+    codes = _aligned_weekly_samples(payload, start, code_keys)
+    percent = _weekly_unit_confirmed(payload, prob_key, "precipitation_probability", "%")
+    prob_present = daily.get(prob_key) is not None
+    code_present = any(daily.get(key) is not None for key in code_keys)
+    out = {}
+    for day in _week_dates(start):
+        prob, code = probabilities.get(day), codes.get(day)
+        valid_prob = percent and type(prob) in (int, float) and 0 <= prob <= 100
+        valid_code = type(code) in (int, float) and code in _WEEKLY_WMO_CODES
+        if (valid_prob and prob >= 40) or (valid_code and code in RAIN_CODES):
+            out[day] = True
+        elif ((valid_prob or valid_code)
+              and (valid_prob or prob is None and (day in probabilities or not prob_present))
+              and (valid_code or code is None and (day in codes or not code_present))):
+            out[day] = False
+        else:
+            out[day] = None
+    return out
+
+
+def _weekly_safety_facts(payload: dict[str, Any], start: date) -> dict[str, Any]:
+    """Use only unambiguous in-range daily samples; no local sport window is inferred."""
+    winds, gusts = _weekly_wind_samples(payload, start)
+    codes = _aligned_weekly_samples(payload, start, ("weathercode", "weather_code"))
+    gust_values = []
+    reasons = []
+    complete_days = 0
+
+    for day in _week_dates(start):
+        gust, wind = gusts.get(day), winds.get(day)
+        raw_code = codes.get(day)
+        code = raw_code if type(raw_code) in (int, float) else None
+        if gust is not None:
+            gust_values.append(gust)
+        if code not in _WEEKLY_WMO_CODES:
+            code = None
+        if code in _WEEKLY_WMO_HAZARD:
+            reasons.append(_WEEKLY_WMO_HAZARD[code])
+        if gust is not None and wind is not None and code is not None:
+            complete_days += 1
+    gust_max = max(gust_values, default=None)
+    if gust_max is not None and gust_max >= weather_text.STORM_GUST_MS:
+        reasons.insert(0, f"штормовые порывы до {str(gust_max).removesuffix('.0')} м/с")
+    return {"gust_max": gust_max, "hazards": list(dict.fromkeys(reasons)),
+            "safety_complete": complete_days == 7}
+
+
+def _hazard_line(metrics: dict[str, Any]) -> str:
+    hazards = metrics.get("hazards") or []
+    return "Опасные явления по прогнозу для Калининграда: " + ", ".join(hazards) + "." if hazards else ""
+
+
+_WEEKLY_UNVERIFIED_UNITS_NOTE = (
+    "В прогнозе есть все 7 дат, но единицы отдельных погодных показателей не подтверждены."
+)
+
+
+_EVIDENCE_INCOMPLETE = "incomplete_coverage"
+_EVIDENCE_PARTIAL = "partial_evidence"
+_EVIDENCE_COMPLETE = "complete_evidence"
+_WEEKLY_PARTIAL_NOTE = "Часть погодных данных не подтверждена."
+
+
+def _weekly_evidence_state(metrics: dict[str, Any]) -> str:
+    """One decision contract; missing dates are not missing fields.
+
+    Complete evidence here means the core weekly decision fields, not a
+    verified local marine window or all optional snapshot metrics.
+    The default retains the direct E1 plan-helper contract for plain metrics.
+    """
+    if not metrics or metrics.get("calendar_coverage_complete", metrics.get("coverage_complete")) is False:
+        return _EVIDENCE_INCOMPLETE
+    if any(metrics.get(key) is False for key in ("coverage_complete", "safety_complete", "temperature_complete")):
+        return _EVIDENCE_PARTIAL
+    return _EVIDENCE_COMPLETE
+
+
+def _weekly_partial_details(metrics: dict[str, Any]) -> str:
+    notes = []
+    if metrics.get("coverage_complete") is False:
+        notes.append(_WEEKLY_UNVERIFIED_UNITS_NOTE)
+    if metrics.get("safety_complete") is False:
+        notes.append("Данные о ветре и погодных явлениях на все дни не подтверждены.")
+    if metrics.get("temperature_complete") is False:
+        notes.append("Температура на все дни не подтверждена.")
+    return " ".join(notes)
+
+
+def _weekly_meaning(start: date, metrics: dict[str, Any]) -> str:
+    state = _weekly_evidence_state(metrics)
+    if state == _EVIDENCE_PARTIAL:
+        return ("Прогноз охватывает все 7 дат; выводы только по подтверждённым показателям. "
+                "Детали сверять с ежедневными прогнозами.")
+    return build_weekly_meaning(REGION_NAME, start, metrics if state == _EVIDENCE_COMPLETE else {})
 
 
 def _main_background(metrics: dict[str, Any]) -> str:
-    if metrics.get("coverage_complete") is False:
+    state = _weekly_evidence_state(metrics)
+    hazards = metrics.get("hazards") or []
+    if hazards:
+        # Keep the headline's first line compact for the unchanged fallback
+        # cover. The Weather section always carries the complete hazard list.
+        summary = ", ".join(hazards) if len(hazards) <= 2 else hazards[0] + " и другие"
+        line = "Опасные явления по прогнозу: " + summary + "."
+        if state == _EVIDENCE_INCOMPLETE:
+            line += "\nПолный прогноз на все 7 дней пока не подтверждён."
+        elif state == _EVIDENCE_PARTIAL:
+            line += "\n" + _WEEKLY_PARTIAL_NOTE
+        return line
+    if state == _EVIDENCE_INCOMPLETE:
         return "Полный прогноз на все 7 дней пока не подтверждён; погодные ориентиры недели уточнятся ближе к датам."
+    if state == _EVIDENCE_PARTIAL:
+        return _WEEKLY_PARTIAL_NOTE
     rainy = bool(metrics.get("rain"))
     windy = isinstance(metrics.get("gust_max"), (int, float)) and metrics["gust_max"] >= 10
     warm = isinstance(metrics.get("tmax_max"), (int, float)) and metrics["tmax_max"] >= 25
     if rainy and windy:
-        return "влажная и ветреная неделя; у Балтики лучше выбирать защищённые прогулки."
+        return "влажная и ветреная неделя; условия на побережье уточнять по местному прогнозу."
     if windy:
-        return "неделя с заметным ветром у воды; ощущение дня меняют порывы."
+        return "неделя с заметным ветром; условия на побережье уточнять по местному прогнозу."
     if rainy:
-        return "неделя с дождевыми окнами; планы лучше держать гибкими."
+        return "в прогнозе есть осадки; планы лучше держать гибкими."
     if warm:
-        return "тёплая неделя; у Балтики свежее, но ветер заметнее."
-    return "спокойная северная неделя: без резких акцентов, но с морской поправкой."
+        return "тёплая неделя по прогнозу; условия на побережье проверять отдельно."
+    return "Общий прогноз недели; условия конкретного дня и места проверять отдельно."
 
 
 def _weather_line(metrics: dict[str, Any]) -> str:
-    if metrics.get("coverage_complete") is False:
-        return "Полный прогноз на все 7 дней пока не собран; температуру, осадки и ветер лучше уточнять ближе к датам."
+    hazard = _hazard_line(metrics)
+    state = _weekly_evidence_state(metrics)
+    if state == _EVIDENCE_INCOMPLETE:
+        return "\n".join(filter(None, ("Полный прогноз на все 7 дней пока не собран.", hazard,
+            "Температуру, осадки и ветер лучше уточнять ближе к датам.")))
+    if state == _EVIDENCE_PARTIAL:
+        # The two cover cards project distinct facts: the headline carries
+        # the hazard, Weather carries the limitation. Full text retains all
+        # reasons and independently valid temperatures.
+        temperature = ""
+        if metrics.get("coverage_complete") is True and metrics.get("temperature_complete") is True:
+            temperature = f"Температура держится в диапазоне {_fmt_num(metrics['tmax_min'])}–{_fmt_num(metrics['tmax_max'])}°C."
+        # Keep independent dated signals below the compact limitation line.
+        # Do not let a missing temperature (or any other field) erase them.
+        gust = metrics.get("gust_max")
+        wind_note = (f"По прогнозу заметны порывы до {str(gust).removesuffix('.0')} м/с."
+                     if isinstance(gust, (int, float)) and 10 <= gust < weather_text.STORM_GUST_MS else "")
+        rain_note = "В прогнозе есть сигнал осадков." if metrics.get("rain") else ""
+        return "\n".join(filter(None, (_WEEKLY_PARTIAL_NOTE, hazard, temperature,
+                                      wind_note, rain_note, _weekly_partial_details(metrics))))
     if isinstance(metrics.get("tmax_min"), (int, float)) and isinstance(metrics.get("tmax_max"), (int, float)):
         line = f"Температура держится в диапазоне {_fmt_num(metrics['tmax_min'])}–{_fmt_num(metrics['tmax_max'])}°C"
     else:
         line = "Погодные данные обновятся ближе к неделе"
-    if metrics.get("rain"):
-        line += "; дождевые окна возможны во второй половине недели."
+    if hazard:
+        line += "."
+    elif metrics.get("rain"):
+        line += "; в прогнозе есть осадки."
     elif isinstance(metrics.get("gust_max"), (int, float)) and metrics["gust_max"] >= 10:
-        line += "; у воды заметны порывы, лучше выбирать защищённые маршруты."
+        line += "; по прогнозу заметны порывы."
     else:
-        line += "; для прогулок достаточно короткой утренней проверки ветра."
-    return line
+        line += "; детали по дням сверять с актуальным прогнозом."
+    return " ".join(filter(None, (hazard, line)))
 
 
 def _sea_line(sea_temps: list[float] | None) -> str:
@@ -308,11 +555,11 @@ def _sea_line(sea_temps: list[float] | None) -> str:
 
 
 def _water_sport_lines(metrics: dict[str, Any]) -> list[str]:
-    # Aggregate weekly weather cannot authorize any spot/time SUP window.
+    # Aggregate weekly weather cannot authorize any spot/time water sport window.
     return [
         "SUP: безопасность по спотам и времени не подтверждена; выход без локальной проверки не планировать.",
-        "Кайт/винг/винд: только опытным; проверять порывы и направление.",
-        "Серф: по фактической волне; Балтика быстро меняется.",
+        "Кайт/винг/винд: безопасность по спотам и времени не подтверждена; выход без локальной проверки не планировать.",
+        "Серф: безопасность по спотам и времени не подтверждена; выход без локальной проверки не планировать.",
     ]
 
 
@@ -449,17 +696,23 @@ def _lunar_lines(start: date, lunar_data: dict[str, Any] | None, astro_events: l
 
 def _plan_lines(metrics: dict[str, Any], poor_air: bool, elevated_kp: bool, lunar_lines: list[str]) -> list[str]:
     # E1: no unconditional time-of-day windows or favourable defaults, and no scheduling
-    # advice derived from Kp or lunar VoC. Guidance needs complete weekly coverage
-    # (metrics={} when coverage is incomplete); existing rain/gust threshold is unchanged.
-    if not metrics:
+    # advice derived from Kp or lunar VoC. Use the same evidence state as the
+    # forecast text. Hazard overrides are independent of evidence completeness.
+    state = _weekly_evidence_state(metrics)
+    if state == _EVIDENCE_INCOMPLETE:
         lines = ["• ориентироваться на ежедневные прогнозы: полный недельный прогноз пока не собран;"]
+    elif state == _EVIDENCE_PARTIAL:
+        lines = ["• неподтверждённые показатели сверять с ежедневными прогнозами;"]
     else:
         lines = ["• решения по конкретным дням сверять с ежедневными прогнозами;"]
-        if metrics.get("rain") or isinstance(metrics.get("gust_max"), (int, float)) and metrics["gust_max"] >= 10:
-            lines.append("• оставлять буфер на дорогу и проверять ветер перед выходом;")
+    if state != _EVIDENCE_INCOMPLETE and (metrics.get("rain") or isinstance(metrics.get("gust_max"), (int, float)) and metrics["gust_max"] >= 10):
+        lines.append("• оставлять буфер на дорогу и проверять ветер перед выходом;")
+    if metrics.get("hazards"):
+        lines.insert(0, "• при опасных явлениях отложить прогулки и выходы на воду; проверить актуальные предупреждения;")
     if poor_air:
         lines.append("• при пыли/дымке сокращать активность на улице;")
-    lines.append("• Балтику планировать по фактическому ветру и волне.")
+    if not metrics.get("hazards"):
+        lines.append("• Балтику планировать по фактическому ветру и волне.")
     return lines[:5]
 
 
@@ -484,17 +737,35 @@ def build_weekly_forecast(
 
     rows = _daily_rows(weather_payload or {}, start)
     metrics = _weather_metrics(rows)
-    coverage_days, coverage_complete = _payload_weekly_coverage(weather_payload or {}, start)
+    # Use the same calendar coverage contract as _build_snapshot_candidate.
+    # Keep the stricter display/decision gate for unverified units unchanged.
+    coverage_days, calendar_complete = _payload_weekly_coverage(
+        weather_payload or {}, start, require_display_units=False,
+    )
+    _, coverage_complete = _payload_weekly_coverage(weather_payload or {}, start)
+    metrics.update(_weekly_safety_facts(weather_payload or {}, start))
+    # The legacy aggregate parses numeric strings and has no unit/date guard
+    # for rain. Only the same validated projection used by snapshots may
+    # authorize a rain signal in the weekly text or practical plan.
+    metrics["rain"] = any(flag is True for flag in _weekly_rain_samples(weather_payload or {}, start).values())
     metrics["coverage_days"] = coverage_days
+    metrics["calendar_coverage_complete"] = calendar_complete
     metrics["coverage_complete"] = coverage_complete
+    # Do not present a whole-week temperature range from a partial set of days.
+    # Use the same finite-number parsing as the independent snapshot metrics.
+    metrics["temperature_complete"] = len(rows) == 7 and all(
+        _num(row.get(key)) is not None for row in rows for key in ("tmax", "tmin")
+    )
     air, poor_air = _air_line(air_data or {})
     space, elevated_kp = _space_line(kp_tuple)
     lunar = _lunar_lines(start, lunar_data, astro_events)
-    decision_metrics = metrics if metrics.get("coverage_complete") is not False else {}
-    plan = _plan_lines(decision_metrics, poor_air, elevated_kp, lunar)
-    water_sport = _water_sport_lines(decision_metrics)
-    weekly_meaning = build_weekly_meaning(REGION_NAME, start, decision_metrics)
-    delta_section = ["", "↔️ К прошлому недельному прогнозу", *delta_lines] if delta_lines else []
+    # Never erase evidence by substituting {} for partial fields. All
+    # sections receive the same facts, and snapshot deltas remain independent
+    # of display completeness but require verified calendar coverage.
+    plan = _plan_lines(metrics, poor_air, elevated_kp, lunar)
+    water_sport = _water_sport_lines(metrics)
+    weekly_meaning = _weekly_meaning(start, metrics)
+    delta_section = ["", "↔️ К прошлому недельному прогнозу", *delta_lines] if delta_lines and calendar_complete else []
 
     lines = [
         f"🗓 Вайб недели: {_fmt_week_range(start)}",
