@@ -550,6 +550,14 @@ def _water_range_c(text: str) -> tuple[float, float] | None:
     return _range_from_values(values)
 
 
+# "опасн" must start a word: inside "безопасность" (the neutral "safety not
+# confirmed" note) it is not a STOP. "небезопасно" / "не безопасно" still are.
+_KLD_SPORT_STOP_RE = (
+    r"не\s+рекоменд\w*|лучше отложить|не выходить|запрещ|"
+    r"(?<![а-яё])опасн|(?<![а-яё])не\s*безопасн"
+)
+
+
 def _common_sup_water_line(lines: list[str], *, has_storm: bool = False) -> str:
     raw_text = "\n".join(lines)
     text = "\n".join(line for line in lines if not _is_water_sport_recommendation_line(line))
@@ -568,7 +576,7 @@ def _common_sup_water_line(lines: list[str], *, has_storm: bool = False) -> str:
         if not re.search(r"\b(?:SUP|САП|С[ёе]рф|Кайт|Винг|Винд)\b", line, flags=re.I):
             continue
         for clause in re.split(r"[;•]", line):
-            if not re.search(r"не\s+рекоменд\w*|лучше отложить|не выходить|запрещ|опасн", clause, flags=re.I):
+            if not re.search(_KLD_SPORT_STOP_RE, clause, flags=re.I):
                 continue
             if re.search(r"\b(?:SUP|САП)\b", clause, flags=re.I):
                 stop_lines.append("🛶 SUP: на открытой воде не рекомендован; рассматривать только защищённую акваторию после фактической проверки условий.")
@@ -860,6 +868,129 @@ def _clean_storm_warning_line(line: str) -> str:
         return "⚠️ Штормовое предупреждение."
     detail = detail[0].lower() + detail[1:] if detail[0].isalpha() else detail
     return f"⚠️ Штормовое предупреждение: {detail}."
+
+
+_KLD_MORNING_STORM_CAUTION = (
+    "⚠️ По прогнозу: штормовые условия; на побережье и открытых участках нужна осторожность."
+)
+
+
+def _kld_morning_source_alert(line: str) -> str:
+    """Accept only the existing deterministic forecast warning grammars."""
+    reasons = _kld_warning_line_reasons(line)
+    if reasons:
+        return "⚠️ Штормовое предупреждение: " + ", ".join(reasons) + "."
+    match = re.fullmatch(
+        r"⚠️?\s+Штормовое(?:\s+предупреждение)?\s*:\s*(.+?)\.?",
+        _plain(line), flags=re.I,
+    )
+    if not match:
+        return ""
+    # Morning collector grammar: preserve every independently emitted reason.
+    parts = re.split(r";\s*", match.group(1))
+    if not all(re.fullmatch(
+        r"(?:ветер:\s*)?порывы до \d+(?:[.,]\d+)? м/с|"
+        r"дождь до \d+(?:[.,]\d+)? мм/ч|гроза до \d+(?:[.,]\d+)?%",
+        part, flags=re.I,
+    ) for part in parts):
+        return ""
+    return "⚠️ Штормовое предупреждение: " + "; ".join(
+        re.sub(r"^ветер:\s*", "", part, flags=re.I) for part in parts
+    ) + "."
+
+
+def _preserve_kld_morning_warning(text: str, source: str) -> str:
+    """Retain source alerts separately from visibility/editorial nuance."""
+    source_lines = [line.strip() for line in str(source or "").splitlines() if line.strip()]
+    warnings: list[str] = []
+    variants: set[str] = set()
+    for line in _weather_only_lines(source_lines):
+        warning = _kld_morning_source_alert(line)
+        if warning:
+            warnings.append(warning)
+            variants.update((_plain(line), warning, _clean_storm_warning_line(line)))
+    if not warnings:
+        # Legacy summary is a deterministic collector field. The lower storm
+        # classification is not the higher alert threshold, nor an official alert.
+        # Require the exact summary immediately before the collector's Today line.
+        for line, following in zip(source_lines, source_lines[1:]):
+            if following.startswith("✅ Сегодня:") and re.fullmatch(
+                r"🔎 Итого: воздух [^•]+ • шторм • Кр [^•]+", _plain(line)
+            ):
+                warnings.append(_KLD_MORNING_STORM_CAUTION)
+                variants.add(_KLD_MORNING_STORM_CAUTION)
+                break
+    if not warnings:
+        return text
+    out = [line for line in str(text or "").splitlines() if _plain(line) not in variants]
+    at = next((i + 1 for i, line in enumerate(out) if line.strip().startswith("✨ VayboMeter")), min(1, len(out)))
+    out[at:at] = list(dict.fromkeys(warnings))
+    if any(warning != _KLD_MORNING_STORM_CAUTION for warning in warnings):
+        # Only an explicit collector alert (existing ALERT_* thresholds) is a
+        # confirmed hazard; the lower-tier caution keeps the normal editorial.
+        out = _kld_morning_hazard_priority(out)
+    return "\n".join(out).strip()
+
+
+_KLD_MORNING_SEVERE_SCORE = "✨ VayboMeter: н/д — опасные погодные явления."
+_KLD_MORNING_HAZARD_HUMAN = (
+    "💬 По-человечески: по прогнозу опасная погода; выходы к морю и на открытые участки "
+    "лучше отложить, обычные дела — только по необходимости и с запасом времени."
+)
+_KLD_MORNING_HAZARD_PLAN = (
+    "✅ План: следить за обновлением предупреждения; прогулки и поездки к морю отложить; "
+    "в дороге держать запас времени и дистанции."
+)
+# Phrases that present ordinary or outdoor activity as fine. Under a confirmed
+# hazard they are dropped; independent facts (temperature, visibility, air) stay.
+_KLD_HAZARD_REASSURING_RE = re.compile(
+    r"комфортн\w*\s+для\s+обычных\s+дел|для\s+обычных\s+дел\s+нормально|"
+    r"можно\s+планировать\s+свободн|без\s+(?:специальн|отдельн)\w*\s+погодн\w*\s+огранич|"
+    r"благоприятн|не\s+отменяет\s+прогулк",
+    re.I,
+)
+_KLD_HAZARD_OUTDOOR_ITEM_RE = re.compile(r"прогул|поездк|выход|спорт|пикник|пляж|\bмор[еяюь]", re.I)
+
+
+def _kld_morning_hazard_priority(lines: list[str]) -> list[str]:
+    """A confirmed forecast hazard outranks reassuring editorial and the practical plan."""
+    out: list[str] = []
+    seen_human = seen_plan = False
+    for line in lines:
+        s = line.strip()
+        if s.startswith("✨ VayboMeter") and "/10" in s:
+            # Same contract as the evening (_KLD_SEVERE_SCORE): a comfort score is
+            # not published over a confirmed hazard. Not a re-scoring.
+            out.append(_KLD_MORNING_SEVERE_SCORE)
+            continue
+        if s.startswith("💬 По-человечески:"):
+            if not seen_human:
+                out.append(_KLD_MORNING_HAZARD_HUMAN)
+            seen_human = True
+            continue
+        if s.startswith("✅ План:"):
+            if not seen_plan:
+                # The missing-core fail-closed plan is already a check-first plan.
+                out.append(line if _plain(s) == _plain(_KLD_MISSING_CORE_PLAN) else _KLD_MORNING_HAZARD_PLAN)
+            seen_plan = True
+            continue
+        if s.startswith("💚 В плюсе:"):
+            body = s[len("💚 В плюсе:"):].strip().rstrip(".")
+            items = [x.strip() for x in re.split(r";\s*|,\s*|\s+и\s+", body) if x.strip()]
+            kept = [x for x in items if not _KLD_HAZARD_OUTDOOR_ITEM_RE.search(x)]
+            if len(kept) != len(items):
+                if kept:
+                    out.append("💚 В плюсе: " + "; ".join(kept) + ".")
+                continue
+        elif _KLD_HAZARD_REASSURING_RE.search(_plain(s)) and not s.startswith(
+            ("⚠️ Штормовое предупреждение", "✨ VayboMeter")
+        ):
+            continue
+        out.append(line)
+    if not seen_plan:
+        tag_at = next((i for i, line in enumerate(out) if line.strip().startswith("#")), len(out))
+        out.insert(tag_at, _KLD_MORNING_HAZARD_PLAN)
+    return out
 
 
 def _evening_flags(lines: list[str], *, storm: str) -> dict[str, bool]:
@@ -1673,7 +1804,7 @@ def build_morning_format_v2(region_name: str, safe_legacy_text: str) -> str:
             out.append(sunset[0])
         out.append(_KLD_MISSING_CORE_PLAN)
         out.append(tags)
-        return "\n".join(out).strip()
+        return _preserve_kld_morning_warning("\n".join(out).strip(), safe_legacy_text)
 
     score_line = _morning_score_line(score, flags)
     for line in (score_line, scenario):
@@ -1728,7 +1859,7 @@ def build_morning_format_v2(region_name: str, safe_legacy_text: str) -> str:
 
     out.append(_morning_plan_line(lines, flags, has_warning, has_rain))
     out.append(tags)
-    return "\n".join(out).strip()
+    return _preserve_kld_morning_warning("\n".join(out).strip(), safe_legacy_text)
 
 
 def build_evening_format_v2(region_name: str, safe_legacy_text: str) -> str:
@@ -1793,8 +1924,10 @@ def build_evening_format_v2(region_name: str, safe_legacy_text: str) -> str:
     if sea:
         out.append("🌊 <b>Морские города</b>")
         out.extend(sea)
-        if sup_water:
-            out.append(sup_water)
+    # A sport-specific STOP can be the only surviving marine evidence.
+    if sup_water:
+        out.append(sup_water)
+    if sea or sup_water:
         out.append("")
 
     if warm_cold:

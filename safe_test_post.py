@@ -1257,9 +1257,14 @@ def _inject_sensor_line(v2_text: str, legacy_text: str) -> str:
 def _finalize_kld_morning_safe_text(v2_text: str, raw_msg: str, legacy_text: str, mode: str) -> str:
     if not mode.startswith("morn"):
         return v2_text
+    from format_v2 import _preserve_kld_morning_warning
+
+    source = raw_msg or legacy_text
     out = v2_text
     if not _kld_core_weather_available(out):
-        return _replace_plan(_soften_private_sensor_wording(out), _KLD_MISSING_CORE_PLAN)
+        return _preserve_kld_morning_warning(
+            _replace_plan(_soften_private_sensor_wording(out), _KLD_MISSING_CORE_PLAN), source
+        )
 
     regional = _regional_context_from_source(raw_msg) or _regional_context_from_source(legacy_text)
     if regional:
@@ -1282,7 +1287,7 @@ def _finalize_kld_morning_safe_text(v2_text: str, raw_msg: str, legacy_text: str
     else:
         out = _remove_vague_baltic_fallback(out)
 
-    return _soften_private_sensor_wording(out)
+    return _preserve_kld_morning_warning(_soften_private_sensor_wording(out), source)
 
 
 def _apply_confidence_polish(v2_text: str) -> str:
