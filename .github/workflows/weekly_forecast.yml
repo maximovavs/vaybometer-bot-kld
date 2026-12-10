@@ -51,6 +51,7 @@ env:
   OWM_KEY: ${{ secrets.OWM_KEY }}
   WEEKLY_PHOTO_COVER_ENABLED: ${{ vars.WEEKLY_PHOTO_COVER_ENABLED == '1' && '1' || '0' }}
   TZ: Europe/Kaliningrad
+  SCHEDULE_EXPR: ${{ github.event.schedule }}
   VAYBOMETER_CACHE_DIR: ".cache"
 
 jobs:
@@ -58,40 +59,17 @@ jobs:
     name: Build / optionally publish weekly forecast
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - name: Schedule guard
         id: schedule_guard
         shell: bash
-        env:
-          SCHEDULE_EXPR: ${{ github.event.schedule }}
         run: |
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" != "schedule" ]; then
             echo "should_run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-
-          if [ "${SCHEDULE_EXPR:-}" != "0 20 * * 6" ]; then
-            echo "Skipping unknown weekly schedule: ${SCHEDULE_EXPR:-∅}"
-            echo "should_run=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          week_start="$(python - <<'PY'
-          from datetime import datetime, timedelta
-          from zoneinfo import ZoneInfo
-          import os
-
-          today = datetime.now(ZoneInfo(os.environ.get("TZ", "Europe/Kaliningrad"))).date()
-          days_since_saturday = (today.weekday() - 5) % 7
-          scheduled_saturday = today - timedelta(days=days_since_saturday)
-          week_start = scheduled_saturday + timedelta(days=2)
-          print(week_start.isoformat())
-          PY
-          )"
-          echo "should_run=true" >> "$GITHUB_OUTPUT"
-          echo "week_start=$week_start" >> "$GITHUB_OUTPUT"
-          echo "Accepted KLD weekly scheduled event: ${SCHEDULE_EXPR}"
-          echo "Scheduled weekly range starts Monday: $week_start"
+          python3 kld_weekly_cycle.py --github-output "$GITHUB_OUTPUT" --github-env "$GITHUB_ENV"
 
       - name: Resolve weekly date
         id: weekly_date
@@ -104,9 +82,6 @@ jobs:
           else
             echo "week_start=${WEEK_START_DATE:-}" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/checkout@v4
-        if: steps.schedule_guard.outputs.should_run == 'true'
-
       - uses: actions/setup-python@v5
         if: steps.schedule_guard.outputs.should_run == 'true'
         with:
@@ -137,8 +112,26 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Reserve weekly scheduled production attempt
+        if: steps.schedule_guard.outputs.should_run == 'true' && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python kld_weekly_cycle.py --claim-out weekly_snapshot_state/publication_claim.json
+
+      - name: Persist weekly scheduled production attempt
+        id: weekly_claim_upload
+        if: steps.schedule_guard.outputs.should_run == 'true' && github.event_name == 'schedule'
+        uses: actions/upload-artifact@v4
+        with:
+          name: weekly-publication-kld-${{ steps.weekly_date.outputs.week_start }}
+          path: weekly_snapshot_state/publication_claim.json
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Build preview / optionally send weekly forecast
         if: steps.schedule_guard.outputs.should_run == 'true'
+        env:
+          KLD_WEEKLY_CLAIM_ID: ${{ steps.weekly_claim_upload.outputs.artifact-id }}
         shell: bash
         run: |
           set -euo pipefail

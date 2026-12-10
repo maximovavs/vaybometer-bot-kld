@@ -600,6 +600,13 @@ def test_weekly_wind_evidence_r2() -> None:
         check()
 
 
+def test_weekly_temporal_integrity_r1() -> None:
+    import runpy
+    suite = runpy.run_path(str(ROOT / "tools" / "test_weekly_workflow_schedule.py"), run_name="kld_weekly_temporal_ci")
+    for check in suite["TESTS"]:
+        check()
+
+
 def main() -> None:
     checks = (
         test_weekly_snapshot_serialization_and_validation,
@@ -629,6 +636,7 @@ def main() -> None:
         test_weekly_prepared_payload_in_canonical_suite,
         test_weekly_marine_safety_r1,
         test_weekly_wind_evidence_r2,
+        test_weekly_temporal_integrity_r1,
     )
     for check in checks:
         check()
