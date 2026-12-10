@@ -21,6 +21,7 @@ from typing import Any
 import weather_text
 from editorial_voice import build_weekly_meaning
 from weekly_cover import render_weekly_cover
+from kld_weekly_cycle import WeeklyCycleError, active_weekly_cycle
 from weekly_snapshot import (
     WIND_EVIDENCE_CONTRACT,
     build_snapshot_candidate as _make_weekly_snapshot,
@@ -167,13 +168,13 @@ def _daily_rows(weather_payload: dict[str, Any], start: date) -> list[dict[str, 
     dates = _week_dates(start)
     if not isinstance(times, list) or not times:
         return []
-    normalized_times = [str(item)[:10] for item in times]
+    date_keys = [item[:10] if isinstance(item, str) else None for item in times]
 
     def arr(*names: str) -> list[Any]:
         for name in names:
             value = daily.get(name) or []
             if isinstance(value, list) and value:
-                return value
+                return value if len(value) == len(times) else []
         return []
 
     arrays = {
@@ -191,10 +192,9 @@ def _daily_rows(weather_payload: dict[str, Any], start: date) -> list[dict[str, 
     for idx in range(7):
         row_date = dates[idx]
         wanted = row_date.isoformat()
-        try:
-            src_idx = normalized_times.index(wanted)
-        except ValueError:
+        if wanted not in times or date_keys.count(wanted) != 1:
             continue
+        src_idx = times.index(wanted)
         row = {"date": row_date}
         for key, values in arrays.items():
             row[key] = values[src_idx] if src_idx < len(values) else None
@@ -236,9 +236,10 @@ def _payload_weekly_coverage(
     if not isinstance(daily, dict):
         return 0, False
     raw_dates = daily.get("time") or daily.get("date") or []
-    returned = [str(item)[:10] for item in raw_dates if item is not None] if isinstance(raw_dates, list) else []
-    coverage_days = len(set(expected).intersection(returned))
-    exact_dates = len(returned) == 7 and len(set(returned)) == 7 and returned == expected
+    returned = raw_dates if isinstance(raw_dates, list) else []
+    date_keys = [item[:10] if isinstance(item, str) else None for item in returned]
+    coverage_days = sum(day in returned and date_keys.count(day) == 1 for day in expected)
+    exact_dates = returned == expected
     meta = payload.get("_weekly_meta") if isinstance(payload.get("_weekly_meta"), dict) else None
     if meta is not None:
         units = meta.get("normalized_units")
@@ -867,12 +868,13 @@ def _read_prepared(path: Path, expected_start: date | None = None) -> tuple[date
             raise ValueError("GitHub run mismatch")
         text = document["text"]
         candidate = document["snapshot_candidate"]
-        if not isinstance(text, str) or not text.startswith(f"🗓 Вайб недели: {_fmt_week_range(start)}"):
+        if not isinstance(text, str) or text.splitlines()[:1] != [f"🗓 Вайб недели: {_fmt_week_range(start)}"]:
             raise ValueError("text/week mismatch")
         if HASHTAGS not in text or "SUP: безопасность по спотам и времени не подтверждена" not in text:
             raise ValueError("missing required KLD sections")
         if candidate is not None and (not isinstance(candidate, dict) or
-            candidate.get("region") != SNAPSHOT_REGION or candidate.get("week_start") != start.isoformat()):
+            candidate.get("region") != SNAPSHOT_REGION or candidate.get("week_start") != start.isoformat()
+            or candidate.get("week_end") != (start + timedelta(days=6)).isoformat()):
             raise ValueError("snapshot/week mismatch")
         if candidate is not None and "Полный прогноз на все 7 дней пока" in text:
             raise ValueError("complete snapshot paired with incomplete weather text")
@@ -899,6 +901,14 @@ async def _send(
     text: str, chat_id: str, start: date, *, snapshot_candidate: dict[str, Any] | None = None,
     production_snapshot_out: Path | None = None, production_chat_id: str = "",
 ) -> int | None:
+    cycle = active_weekly_cycle()
+    if cycle is not None:
+        cycle.require_target(start)
+        cycle.require_claim()
+        if not str(production_chat_id).strip() or str(chat_id) != str(production_chat_id):
+            raise WeeklyCycleError("scheduled_destination_mismatch")
+        if text.splitlines()[:1] != [f"🗓 Вайб недели: {_fmt_week_range(start)}"]:
+            raise WeeklyCycleError("text_week_mismatch")
     from telegram import Bot, constants  # type: ignore
     token=os.getenv("TELEGRAM_TOKEN_KLG","").strip()
     if not token: raise SystemExit("TELEGRAM_TOKEN_KLG is not set")
@@ -906,16 +916,25 @@ async def _send(
     bot=Bot(token=token)
     # Full text (with every warning) goes first. A failed or ambiguous text
     # send raises without any retry, so no cover is ever published alone.
+    if cycle is not None:
+        cycle.begin_send()
+        cycle.require_open()
     message=await bot.send_message(chat_id=destination,text=text,parse_mode=constants.ParseMode.HTML,disable_web_page_preview=True)
     message_id=getattr(message,"message_id",None)
+    if cycle is not None and (not isinstance(message_id, int) or isinstance(message_id, bool) or message_id <= 0):
+        raise WeeklyCycleError("ambiguous_text_receipt")
     if (snapshot_candidate is not None and production_snapshot_out is not None and str(production_chat_id).strip()
         and str(chat_id)==str(production_chat_id) and isinstance(message_id,int) and not isinstance(message_id,bool) and message_id>0):
         write_snapshot_atomic(production_snapshot_out,finalize_snapshot(snapshot_candidate,message_id))
         print(f"WEEKLY_SNAPSHOT: {production_snapshot_out}")
     # The cover is optional: its failure never undoes the text or snapshot.
     try:
+        if cycle is not None:
+            cycle.require_open()
         cover=render_weekly_cover(text,start=start,output_path=Path("weekly_cover.png"))
         with Path(cover["path"]).open("rb") as photo:
+            if cycle is not None:
+                cycle.require_open()
             await bot.send_photo(chat_id=destination,photo=photo,caption=f"Вайб недели: {_fmt_week_range(start)}")
     except Exception as exc:
         print(f"Weekly cover unavailable; text already sent: {type(exc).__name__}: {exc}",file=sys.stderr)
@@ -931,14 +950,33 @@ async def main() -> None:
     parser.add_argument("--prepared-out",default="",help="Freeze forecast text and snapshot candidate for later sends.")
     parser.add_argument("--prepared-in",default="",help="Send/preview only the validated frozen payload; never refetch.")
     args=parser.parse_args()
+    cycle = active_weekly_cycle()
+    if cycle is not None:
+        if not args.date:
+            raise WeeklyCycleError("explicit_target_required")
+        try:
+            target = date.fromisoformat(args.date)
+        except ValueError as exc:
+            raise WeeklyCycleError("invalid_target_date") from exc
+        if args.date != target.isoformat():
+            raise WeeklyCycleError("invalid_target_date")
+        cycle.require_target(target)
+        if args.send:
+            if not args.prepared_in:
+                raise WeeklyCycleError("prepared_payload_required")
+            cycle.require_claim()
     if args.prepared_out and (args.prepared_in or args.send):
         parser.error("--prepared-out cannot be combined with --prepared-in or --send")
     if args.prepared_in:
         expected = date.fromisoformat(args.date) if args.date else None
         start, text, candidate = _read_prepared(Path(args.prepared_in), expected_start=expected)
+        if cycle is not None:
+            cycle.require_target(start)
     else:
         start=datetime.strptime(args.date,"%Y-%m-%d").date() if args.date else _today()
         text, candidate = _build_prepared(start)
+        if cycle is not None:
+            cycle.require_target(start)
         if args.prepared_out:
             _write_prepared(Path(args.prepared_out), start, text, candidate)
     print(text, flush=True)
@@ -952,4 +990,8 @@ async def main() -> None:
             production_chat_id=os.getenv("CHANNEL_ID_KLG",""))
 
 if __name__=="__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except WeeklyCycleError as exc:
+        print(exc, file=sys.stderr)
+        raise SystemExit(3) from exc
