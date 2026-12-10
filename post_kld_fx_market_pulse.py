@@ -20,6 +20,7 @@ import pendulum
 import requests
 from telegram import Bot, constants
 
+from kld_fx_cycle import FxCycleError, active_fx_cycle
 from post_kld import (
     FX_CACHE_PATH,
     TOKEN_KLG,
@@ -250,11 +251,17 @@ async def main() -> None:
     parser.add_argument("--chat-id", default="")
     args = parser.parse_args()
 
+    cycle = active_fx_cycle()
+    if cycle is not None and args.date:
+        raise FxCycleError("scheduled_date_override")
+
     if not TOKEN_KLG:
         raise SystemExit("TELEGRAM_TOKEN_KLG is not set")
 
     tz = pendulum.timezone(TZ_STR)
     date_local = pendulum.parse(args.date).in_tz(tz) if args.date else pendulum.now(tz)
+    if cycle is not None:
+        cycle.require_target(date_local.date())
     fx_text, rates = _build_fx_message(date_local, tz)
     fx_text = replace_ruble_summary(fx_text, rates)
     text = inject_market_pulse(fx_text, build_market_pulse_block())
@@ -269,6 +276,8 @@ async def main() -> None:
         return
 
     chat_id: Union[int, str] = resolve_chat_id(args.chat_id, args.to_test)
+    if cycle is not None:
+        cycle.require_open()
     bot = Bot(token=TOKEN_KLG)
     msg = await bot.send_message(
         chat_id=chat_id,
@@ -281,4 +290,8 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except FxCycleError as exc:
+        logging.warning("%s", exc)
+        raise SystemExit(3) from exc
