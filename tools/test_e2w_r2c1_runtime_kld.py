@@ -107,6 +107,9 @@ class RemainingRuntime(unittest.TestCase):
                     redirect_stdout(stdout):
                 # Simulate ONLY the local dry-run context, not a workflow flag
                 # change. Leave the offline audit/runner and its hooks intact.
+                for key in ("GITHUB_EVENT_SCHEDULE", "KLD_EVENING_SLOT_DATE",
+                            "KLD_MORNING_SLOT_DATE", "KLD_MORNING_SLOT_SCHEDULE"):
+                    os.environ.pop(key, None)
                 if actions:
                     os.environ["GITHUB_ACTIONS"] = "true"
                     os.environ["GITHUB_EVENT_NAME"] = "pull_request"
@@ -124,8 +127,15 @@ class RemainingRuntime(unittest.TestCase):
                 splitter.assert_called_once()
                 delivery = splitter.call_args.args[0]
                 chunks = actual_chunks[0]
-            self.assertIn("\n===== FORMAT_V2 MESSAGE BEGIN =====\n" + delivery +
-                          "\n===== FORMAT_V2 MESSAGE END =====", stdout.getvalue())
+            begin = "\n===== FORMAT_V2 MESSAGE BEGIN =====\n\n"
+            end = "\n\n===== FORMAT_V2 MESSAGE END =====\n\n"
+            output = stdout.getvalue()
+            self.assertEqual(1, output.count(begin))
+            self.assertEqual(1, output.count(end))
+            _, _, tail = output.partition(begin)
+            printed, marker, _ = tail.partition(end)
+            self.assertEqual(end, marker)
+            self.assertEqual(delivery, printed)
             self.assertTrue(TITLE_MATCH(delivery.splitlines()[0], mode, target_day))
             self.assertTrue(chunks)
             self.assertEqual([x for x in delivery.splitlines() if x.strip()],
@@ -204,7 +214,7 @@ class RemainingRuntime(unittest.TestCase):
         cases = (
             ("AQI", replace_once(MORNING, "🟢 низкий (AQI 22)", "🔴 высокий (AQI 110)"), "AQI 110"),
             ("UV", replace_once(MORNING, "УФ: 4 — умеренный", "УФ: 7 — высокий"), "высокий"),
-            ("radiation", replace_once(MORNING, "0.12 мкЗв/ч — фон спокойный", "0.22 мкЗв/ч — выше обычного по датчику"), None),
+            ("radiation-incomplete", replace_once(MORNING, "0.12 мкЗв/ч — фон спокойный", "0.22 мкЗв/ч — выше обычного по датчику"), None),
             ("NOAA", insert_weather(MORNING, peak), peak),
         )
         for label, source, marker in cases:
@@ -214,10 +224,70 @@ class RemainingRuntime(unittest.TestCase):
                     self.assertIn(marker, before)  # cannot pass if formatter drops the fact
                 if label == "UV":
                     self.assertRegex(before, r"(?m)^☀️.*УФ.*7.*высокий")
-                if label == "radiation":
-                    self.assertRegex(before, r"(?m)^🧪.*0[.,]22")
+                if label == "radiation-incomplete":
+                    self.assertIn("0.22 мкЗв/ч", source)
+                    self.assertNotRegex(before, r"(?m)^🧪")
                 self.assertEqual("NO_QUALIFIED_LEAD", meta["state"], meta["reason"])
                 self.assertEqual(before, delivery)
+
+    def test_complete_private_sensor_preserved_without_event_binding(self):
+        # Existing complete private-sensor fixture: value, baseline and age.
+        # No structured Event-First provenance is supplied. Do not waive the
+        # preservation assertion if finalization drops the valid sensor fact.
+        source = replace_once(
+            MORNING, "🧪 Safecast: 0.12 мкЗв/ч — фон спокойный.",
+            "🧪 Safecast: 0.14 μSv/h, обычно 0.11 — немного выше локального фона; замер 15 мин назад.",
+        )
+        delivery, (before, meta) = self.run_preview(source, "morning", "2026-06-19")
+        expected = "🧪 Частный датчик радиации: 0.14 μSv/h, обычно 0.11 — немного выше локального фона; замер 15 мин назад."
+        self.assertEqual(1, before.splitlines().count(expected))
+        self.assertEqual("NO_QUALIFIED_LEAD", meta["state"], meta["reason"])
+        self.assertEqual(before, delivery)
+
+    def test_sensor_normalization_fixed_point(self):
+        normalize = publisher._sensor_line_from_legacy
+        soften = publisher._soften_private_sensor_wording
+        source = "🧪 Safecast: 0.14 μSv/h, обычно 0.11 — немного выше локального фона; замер 15 мин назад."
+        expected = "🧪 Частный датчик радиации: 0.14 μSv/h, обычно 0.11 — немного выше локального фона; замер 15 мин назад."
+        critical = "🧪 Safecast: 0.35 μSv/h, обычно 0.11 — 🔴 alert; замер 3ч назад."
+        critical_expected = "🧪 Частный датчик радиации: 0.35 μSv/h, обычно 0.11 — выше контрольного уровня; проверьте динамику и официальные сообщения; замер 3ч назад."
+        pm_high = "🧪 Safecast: 🔴 очень высокий · PM₂.₅ 60 · 0.30 μSv/h, обычно 0.11 — немного выше локального фона, 🟡 повышенный; замер 3ч назад"
+        pm_expected = "🧪 Частный датчик радиации: 0.30 μSv/h, обычно 0.11 — немного выше локального фона; замер 3ч назад."
+        for raw, wanted in ((source, expected), (critical, critical_expected), (pm_high, pm_expected),
+                            (source.replace("15 мин", "0 мин"), expected.replace("15 мин", "0 мин")),
+                            (source.replace("15 мин", "24ч"), expected.replace("15 мин", "24ч")),
+                            (source.replace("15 мин", "1440 мин"), expected.replace("15 мин", "1440 мин"))):
+            with self.subTest(source=raw):
+                self.assertEqual(wanted, normalize(raw))
+                self.assertEqual(wanted, normalize(wanted))
+                self.assertEqual(wanted, soften(wanted))
+        for bad in (source.replace("; замер 15 мин назад", ""),
+                    source.replace("15 мин назад", ""),
+                    source.replace(", обычно 0.11", ""),
+                    source.replace("15 мин", "1441 мин"),
+                    source.replace("15 мин", "25ч"),
+                    source.replace("15 мин", "-1 мин"),
+                    source.replace("0.14", "-0.14", 1),
+                    source.replace("0.11", "-0.11", 1),
+                    source.replace("0.14", "0.141", 1),
+                    source.replace("; замер", "; замер 10 мин назад; замер"),
+                    source.replace("обычно 0.11 —", "обычно 0.11 — 0.12 —"),
+                    source.replace("; замер", " 3ч назад; замер"),
+                    source.replace("0.14 μSv/h", "0.15 μSv/h, 0.14 μSv/h"),
+                    source + "\n" + critical):
+            with self.subTest(invalid=bad):
+                self.assertEqual("", normalize(bad))
+
+    def test_ambiguous_private_sensor_source_not_restored_from_formatter(self):
+        source = replace_once(
+            MORNING, "🧪 Safecast: 0.12 мкЗв/ч — фон спокойный.",
+            "🧪 Safecast: 0.14 μSv/h, обычно 0.11 — немного выше локального фона; замер 15 мин назад.\n"
+            "🧪 Safecast: 0.22 μSv/h, обычно 0.11 — немного выше локального фона; замер 30 мин назад.",
+        )
+        delivery, (before, meta) = self.run_preview(source, "morning", "2026-06-19")
+        self.assertNotRegex(before, r"(?m)^🧪")
+        self.assertEqual("NO_QUALIFIED_LEAD", meta["state"], meta["reason"])
+        self.assertEqual(before, delivery)
 
     def test_off_and_actions_paths_preserve_same_delivery(self):
         source = insert_weather(MORNING, VIS)
