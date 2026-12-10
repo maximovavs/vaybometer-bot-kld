@@ -17,6 +17,8 @@ from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from kld_morning_cycle import MorningCycle, active_cycle as active_morning_cycle
+
 TZ = ZoneInfo("Europe/Kaliningrad")
 SCHEDULE = "50 13 * * *"
 SLOT_TIME = time(13, 50)
@@ -102,8 +104,13 @@ def resolve_cycle(env: Mapping[str, str], now: datetime | None = None) -> Evenin
     return cycle
 
 
-def active_cycle(mode: str, env: Mapping[str, str] | None = None) -> EveningCycle | None:
+def active_cycle(mode: str, env: Mapping[str, str] | None = None) -> EveningCycle | MorningCycle | None:
     source = os.environ if env is None else env
+    if mode == "morning":
+        if source.get(ANCHOR) or source.get("GITHUB_EVENT_SCHEDULE") == SCHEDULE:
+            if source.get("GITHUB_EVENT_NAME") == "schedule":
+                raise CycleError("mode_mismatch")
+        return active_morning_cycle(source)
     if source.get("GITHUB_EVENT_NAME") != "schedule":
         return None
     if mode != "evening" and not source.get(ANCHOR) and source.get("GITHUB_EVENT_SCHEDULE") != SCHEDULE:
