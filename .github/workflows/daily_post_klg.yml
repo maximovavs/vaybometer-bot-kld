@@ -121,6 +121,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' && fromJSON(github.event.inputs.run_morning))
     env:
       POST_MODE: "morning"
+      GITHUB_EVENT_SCHEDULE: ${{ github.event.schedule || '' }}
       DAY_OFFSET: "0"
       ASTRO_OFFSET: "0"
       SHOW_AIR: "1"
@@ -135,6 +136,9 @@ jobs:
       KLD_NOAA_EVIDENCE_DIR: ${{ vars.KLD_NOAA_EVIDENCE_ENABLED == '1' && 'outputs/kld_noaa_evidence' || '' }}
     steps:
       - uses: actions/checkout@v4
+      - name: Anchor KLD scheduled morning cycle
+        if: github.event_name == 'schedule'
+        run: python3 kld_morning_cycle.py --github-env "$GITHUB_ENV"
       - name: Restore KLD delivery receipts
         id: kld-delivery-cache
         uses: actions/cache@v4
@@ -205,7 +209,10 @@ jobs:
           from pathlib import Path
           from telegram import Bot, constants
           from kld_image_first import run_image_first_publication
+          from kld_morning_cycle import active_cycle as active_morning_cycle
           from post_safety import split_telegram_text
+
+          cycle = active_morning_cycle()
 
           async def send_extracted_text(chat_id: str, text_path: str, add_test_label: bool):
               text = Path(text_path).read_text(encoding="utf-8").strip()
@@ -222,12 +229,21 @@ jobs:
                               else "<b>Test safe post</b>\n"
                           )
                           chunk = prefix + chunk
-                      message = await bot.send_message(
-                          chat_id=int(chat_id),
-                          text=chunk,
-                          parse_mode=constants.ParseMode.HTML,
-                          disable_web_page_preview=True,
-                      )
+                      try:
+                          if cycle is not None:
+                              cycle.require_open()
+                          message = await bot.send_message(
+                              chat_id=int(chat_id),
+                              text=chunk,
+                              parse_mode=constants.ParseMode.HTML,
+                              disable_web_page_preview=True,
+                          )
+                          if cycle is not None and (type(getattr(message, "message_id", None)) is not int or message.message_id <= 0):
+                              raise RuntimeError("KLD_MORNING_BLOCKED: text_delivery_unconfirmed")
+                      except Exception as exc:
+                          if cycle is not None:
+                              exc.kld_partial_message_ids = list(message_ids)
+                          raise
                       if getattr(message, "message_id", None) is not None:
                           message_ids.append(int(message.message_id))
               return message_ids
@@ -280,10 +296,16 @@ jobs:
               production_delivery = bool(
                   production_chat and send_chat and str(send_chat) == str(production_chat) and not to_test
               )
+              if cycle is not None and not production_delivery:
+                  raise SystemExit("KLD_MORNING_BLOCKED: production_required")
               if production_delivery:
                   image_enabled = True
-              base_day = pendulum.parse(wd).in_tz("Europe/Kaliningrad") if wd else pendulum.now("Europe/Kaliningrad")
-              target_date = base_day.to_date_string()
+              if cycle is not None:
+                  cycle.require_open()
+                  target_date = cycle.target_date
+              else:
+                  base_day = pendulum.parse(wd).in_tz("Europe/Kaliningrad") if wd else pendulum.now("Europe/Kaliningrad")
+                  target_date = base_day.to_date_string()
 
               if image_enabled and send_chat:
                   semantic_enabled = os.getenv("KLD_SEMANTIC_QA_ENABLED", "").strip().lower() in ("1", "true", "yes", "on")

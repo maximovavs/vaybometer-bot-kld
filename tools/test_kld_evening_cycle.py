@@ -20,6 +20,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import kld_evening_cycle as cycle
+from tools.test_kld_morning_cycle_r1 import MorningContractTests
 from kld_image_first import (
     FORMAT_V2_BEGIN, FORMAT_V2_END, load_kld_delivery_receipt,
     run_image_first_publication,
@@ -212,13 +213,16 @@ class TemporalTests(unittest.TestCase):
         self.assertFalse(self._receipt()["image_delivered"])
         self.assertTrue(self._receipt()["text_delivered"])
 
-    def test_manual_and_morning_unchanged(self):
+    def test_manual_unchanged_and_scheduled_morning_requires_anchor(self):
+        from kld_morning_cycle import MorningCycleError
         with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "workflow_dispatch"}):
             self._expire()
             self.assertIsNone(cycle.active_cycle("evening"))
+            self.assertIsNone(cycle.active_cycle("morning"))
             self.assertTrue(self._run()["text_sent"])
         with patch.dict(os.environ, {cycle.ANCHOR: "", "GITHUB_EVENT_SCHEDULE": "50 4 * * *"}):
-            self.assertIsNone(cycle.active_cycle("morning"))
+            with self.assertRaises(MorningCycleError):
+                cycle.active_cycle("morning")
 
     def test_real_workflow_sender_stops_between_chunks(self):
         # Execute the actual async send function extracted from the evening job.

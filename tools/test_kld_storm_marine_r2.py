@@ -53,7 +53,7 @@ PROD_JOB = {
 # Secrets and event context are blanked so nothing can authenticate or schedule.
 BLANK = ("TELEGRAM_TOKEN_KLG", "TELEGRAM_TOKEN", "TELEGRAM_BOT_TOKEN", "CHANNEL_ID_KLG", "CHANNEL_ID_TEST",
          "CHANNEL_ID_OVERRIDE", "OPENAI_API_KEY", "GEMINI_API_KEY", "GROQ_API_KEY", "WORK_DATE",
-         "GITHUB_EVENT_NAME", "GITHUB_EVENT_SCHEDULE", "KLD_SEMANTIC_QA_ENABLED", "KLD_NOAA_EVIDENCE_DIR")
+         "GITHUB_EVENT_SCHEDULE", "KLD_SEMANTIC_QA_ENABLED", "KLD_NOAA_EVIDENCE_DIR")
 KNOWN_REFUSED_HOSTS = {
     "air-quality-api.open-meteo.com", "earthquake.usgs.gov", "eurdep.jrc.ec.europa.eu", "radmon.org",
     "services.swpc.noaa.gov", "www.cbr-xml-daily.ru", "www.seismicportal.eu", "marine-api.open-meteo.com#sst",
@@ -222,6 +222,8 @@ def run_entrypoint(mode: str, scenario: str, *, marine: str = "exact", source: s
     env = {**PROD_COMMON, **PROD_JOB[mode], **(overrides or {})}
     with tempfile.TemporaryDirectory() as tmp, _fresh_application_modules(), contextlib.ExitStack() as stack:
         env["VAYBOMETER_CACHE_DIR"] = os.path.join(tmp, "cache")
+        # Explicit non-scheduled dry-run context; retain the production fail-closed guard.
+        env["GITHUB_EVENT_NAME"] = "workflow_dispatch"
         argv = ["safe_test_post.py", "--mode", mode, "--format-v2", "--date", WORK_DATE]
         if mode == "morning":
             argv += ["--visibility-context-out", os.path.join(tmp, "format_v2_visibility_context.json")]
