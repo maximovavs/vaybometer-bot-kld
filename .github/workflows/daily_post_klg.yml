@@ -685,8 +685,12 @@ jobs:
       (github.event_name == 'workflow_dispatch' && fromJSON(github.event.inputs.run_noon_fx))
     env:
       DISABLE_LLM_DAILY: "1"
+      GITHUB_EVENT_SCHEDULE: ${{ github.event.schedule || '' }}
     steps:
       - uses: actions/checkout@v4
+      - name: Anchor KLD scheduled FX cycle
+        if: github.event_name == 'schedule'
+        run: python3 kld_fx_cycle.py --github-env "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
