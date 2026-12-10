@@ -1177,39 +1177,55 @@ def _apply_morning_raw_context(v2_text: str, raw_text: str, mode: str) -> str:
 
 def _sensor_line_from_legacy(legacy_text: str) -> str:
     marker = "Safe" + "cast"
-    for line in str(legacy_text or "").splitlines():
-        low = line.lower()
-        if marker.lower() not in low and "радиационный фон" not in low and "частный датчик" not in low:
-            continue
-        value_match = re.search(
-            r"(\d+(?:[\.,]\d+)?)\s*(?:μsv/h|µsv/h|usv/h|мкзв/ч|мкз/ч)",
-            low,
-            flags=re.I,
-        )
-        baseline_match = re.search(
-            r"(?:обычно|фон|baseline|норм(?:а|ально)?|референс|диапазон)[^\d]{0,24}"
-            r"(\d+(?:[\.,]\d+)?)",
-            low,
-            flags=re.I,
-        )
-        has_age = bool(re.search(r"\b\d{1,2}:\d{2}\b|обнов|замер|🕓|timestamp|ts|\d+\s*(?:мин|ч|час)", low, flags=re.I))
-        if not (value_match and baseline_match and has_age):
-            continue
-        try:
-            value = float(value_match.group(1).replace(",", "."))
-            baseline = float(baseline_match.group(1).replace(",", "."))
-        except Exception:
-            continue
-        if re.search(r"critical|alert|опасн|🔴", low) and value >= 0.30:
-            interp = "выше контрольного уровня; проверьте динамику и официальные сообщения"
-        elif value - baseline >= 0.02:
-            interp = "немного выше локального фона"
-        elif baseline - value >= 0.02:
-            interp = "ниже локального фона"
-        else:
-            interp = "около локального фона"
-        return f"🧪 Частный датчик радиации: {value:.2f} μSv/h, обычно {baseline:.2f} — {interp}."
-    return ""
+    rows = [line.strip() for line in str(legacy_text or "").splitlines()
+            if any(key in line.lower() for key in (marker.lower(), "радиационный фон", "частный датчик"))]
+    if len(rows) != 1:
+        return ""
+    line = rows[0]
+    low = line.lower()
+    # The collector supplies an explicit relative observation age, bounded at 24 h.
+    # Preserve that age verbatim in meaning; a word such as "замер" alone is not evidence.
+    age_match = re.search(r";\s*замер\s+([0-9]{1,4})\s*(мин|ч)\s+назад\.?$", low)
+    if not age_match or len(re.findall(r"\bзамер\b", low)) != 1:
+        return ""
+    age, unit = int(age_match.group(1)), age_match.group(2)
+    if age * (60 if unit == "ч" else 1) > 24 * 60:
+        return ""
+    age_text = f"; замер {age}{' мин' if unit == 'мин' else 'ч'} назад."
+    # Use the actual collector's value/baseline pair, without rounding extra
+    # precision, selecting a second reading, or inferring a missing baseline.
+    number = r"[0-9]+(?:[.,][0-9]{1,2})?"
+    dose_unit = r"(?:μsv/h|µsv/h|usv/h|мкзв/ч|мкз/ч)"
+    pair = re.search(rf"(?<![\d.,+\-])({number})\s*{dose_unit}\s*,\s*обычно\s+"
+                     rf"({number})\s+[—–-]\s+", low)
+    if (not pair or len(re.findall(rf"[0-9]+(?:[.,][0-9]+)?\s*{dose_unit}", low)) != 1
+            or len(re.findall(r"\bобычно\b", low)) != 1):
+        return ""
+    # Risk labels belong to the dose field, not the optional PM prefix.
+    dose_context = low[pair.end():age_match.start()]
+    if not dose_context.strip() or re.search(r"[0-9]", dose_context):
+        return ""
+    try:
+        value = float(pair.group(1).replace(",", "."))
+        baseline = float(pair.group(2).replace(",", "."))
+    except (ValueError, OverflowError):
+        return ""
+    if not (0 <= value < float("inf") and 0 <= baseline < float("inf")):
+        return ""
+    prefix = f"🧪 Частный датчик радиации: {value:.2f} μSv/h, обычно {baseline:.2f} — "
+    critical_interp = "выше контрольного уровня; проверьте динамику и официальные сообщения"
+    # Recognize the exact already-normalized critical row on a second pass.
+    # The original critical marker AND numeric threshold remain required for a new classification.
+    critical = re.search(r"critical|alert|опасн|🔴", dose_context) or line == prefix + critical_interp + age_text
+    if critical and value >= 0.30:
+        interp = critical_interp
+    elif value - baseline >= 0.02:
+        interp = "немного выше локального фона"
+    elif baseline - value >= 0.02:
+        interp = "ниже локального фона"
+    else:
+        interp = "около локального фона"
+    return prefix + interp + age_text
 
 
 def _soften_private_sensor_wording(v2_text: str) -> str:
@@ -1236,7 +1252,7 @@ def _replace_sensor_lines(v2_text: str, line_to_add: str) -> str:
 def _inject_sensor_line(v2_text: str, legacy_text: str) -> str:
     if not _env_any("FORMAT_V2_SENSOR_LINE", "FORMAT_V2_TEST_SENSOR", "FORMAT_V2_TEST_SAFECAST"):
         return v2_text
-    line = _sensor_line_from_legacy(legacy_text) or _sensor_line_from_legacy(v2_text)
+    line = _sensor_line_from_legacy(legacy_text)
     if not line:
         return v2_text
     if any(existing.strip().startswith("🧪") for existing in str(v2_text or "").splitlines()):
@@ -1272,7 +1288,7 @@ def _finalize_kld_morning_safe_text(v2_text: str, raw_msg: str, legacy_text: str
     else:
         out = _remove_vague_regional_fallback(out)
 
-    sensor = _sensor_line_from_legacy(raw_msg) or _sensor_line_from_legacy(legacy_text) or _sensor_line_from_legacy(out)
+    sensor = _sensor_line_from_legacy(source)
     if sensor:
         out = _replace_sensor_lines(out, sensor)
     else:
@@ -1679,6 +1695,49 @@ def _kld_apply_hashtag_taxonomy(text: str, mode: str) -> str:
     return "\n".join(out)
 
 
+def _kld_e2w_preview_offline(
+    final_text: str, source_text: str, mode: str, target_date: str, *,
+    send: bool, use_format_v2: bool, visibility_context=None,
+):
+    """E2W-R2 offline Event-First preview. OFF by default; diagnostics only.
+
+    Only changes the explicit local dry-run delivery preview. Never runs in
+    GitHub Actions, a scheduled cycle or a sending run; a fixture reference
+    does not establish production provenance.
+    """
+    if not _env_on("KLD_E2W_PREVIEW_OFFLINE"):
+        return None
+    if os.getenv("GITHUB_ACTIONS", "").lower() == "true" or os.getenv("GITHUB_EVENT_NAME", "").strip():
+        return None
+    ref = (os.getenv("KLD_E2W_PREVIEW_FIXTURE_REF") or "").strip()
+    out_dir = (os.getenv("KLD_E2W_PREVIEW_DIR") or "").strip()
+    if send or not use_format_v2 or not ref.startswith("fixture:") or len(ref) <= len("fixture:") or not out_dir:
+        logging.warning("KLD_E2W_PREVIEW_SKIPPED: requires dry-run, FORMAT_V2, fixture ref and output dir")
+        return None
+    from tools.e2w_r2_guarded_kld import digest, preview_guarded
+
+    preview = preview_guarded(
+        final_text, source=source_text, expected_date=target_date,
+        edition="morning" if mode.startswith("morn") else "evening", body_sha256=digest(final_text),
+        source_sha256=digest(source_text), provenance="SYNTHETIC_GUARD_OUTPUT", source_ref=ref,
+        visibility_context=visibility_context,
+    )
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "before.txt").write_text(final_text, encoding="utf-8")
+    (out / "source.txt").write_text(source_text, encoding="utf-8")
+    (out / "after.txt").write_text(preview.body, encoding="utf-8")
+    (out / "preview.json").write_text(json.dumps({
+        "state": preview.state, "reason": preview.reason, "lead": preview.lead,
+        "read3": preview.read3, "read15": preview.read15, "provenance": preview.provenance,
+        "production_eligible": preview.production_eligible, "source_ref": ref,
+        "body_sha256": digest(final_text), "source_sha256": digest(source_text),
+        "preview_sha256": digest(preview.body),
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+    logging.info("KLD_E2W_PREVIEW: state=%s reason=%s", preview.state, preview.reason)
+    return preview
+
+
 async def main() -> None:
     parser = argparse.ArgumentParser(description="Safe post builder for Kaliningrad VayboMeter")
     parser.add_argument("--mode", choices=["morning", "evening"], default=os.getenv("POST_MODE", "evening"))
@@ -1782,7 +1841,14 @@ async def main() -> None:
         print("\n===== FORMAT_V2 SAFETY SUMMARY =====\n")
         print(validation_summary(final_result))
 
-    chunks = split_telegram_text(final_result.text)
+    e2w_preview = _kld_e2w_preview_offline(
+        final_result.text, str(raw_msg or legacy_result.text), mode,
+        base_date.add(days=day_offset).to_date_string(), send=bool(args.send or cycle is not None),
+        use_format_v2=use_format_v2, visibility_context=visibility_context,
+    )
+    delivery_text = (e2w_preview.body if e2w_preview is not None
+                     and e2w_preview.state == "PREVIEW_ONLY" else final_result.text)
+    chunks = split_telegram_text(delivery_text)
 
     print("\n===== RAW MESSAGE BEGIN =====\n")
     print(raw_msg)
@@ -1790,7 +1856,7 @@ async def main() -> None:
     print("\n===== LEGACY SAFETY SUMMARY =====\n")
     print(validation_summary(legacy_result))
     print(f"\n===== {final_label} BEGIN =====\n")
-    print(final_result.text)
+    print(delivery_text)
     print(f"\n===== {final_label} END =====\n")
 
     if not args.send:
