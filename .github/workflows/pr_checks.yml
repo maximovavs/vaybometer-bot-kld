@@ -100,6 +100,7 @@ jobs:
           python -B tools/ci_offline_guard/runner.py tools/test_e2w_r2_guarded_kld.py
           python -B tools/ci_offline_guard/runner.py tools/test_e2w_r2_completion_kld.py
           python -B tools/ci_offline_guard/runner.py tools/test_e2w_strict_kld.py
+          python -B tools/ci_offline_guard/runner.py tools/test_e2w_r2c1_runtime_kld.py
       - name: KLD weekly forecast regressions (offline)
         env:
           OPENAI_API_KEY: ""
