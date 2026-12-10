@@ -96,6 +96,10 @@ jobs:
           set -euo pipefail
           python tools/ci_offline_guard/runner.py tools/test_format_v2_evening_kld.py
           python tools/ci_offline_guard/runner.py tools/test_format_v2_morning_kld.py
+          python -B tools/ci_offline_guard/runner.py tools/test_e2_weather_event_first_kld.py
+          python -B tools/ci_offline_guard/runner.py tools/test_e2w_r2_guarded_kld.py
+          python -B tools/ci_offline_guard/runner.py tools/test_e2w_r2_completion_kld.py
+          python -B tools/ci_offline_guard/runner.py tools/test_e2w_strict_kld.py
       - name: KLD weekly forecast regressions (offline)
         env:
           OPENAI_API_KEY: ""

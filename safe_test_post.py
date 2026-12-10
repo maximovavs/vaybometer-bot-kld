@@ -1679,6 +1679,49 @@ def _kld_apply_hashtag_taxonomy(text: str, mode: str) -> str:
     return "\n".join(out)
 
 
+def _kld_e2w_preview_offline(
+    final_text: str, source_text: str, mode: str, target_date: str, *,
+    send: bool, use_format_v2: bool, visibility_context=None,
+):
+    """E2W-R2 offline Event-First preview. OFF by default; diagnostics only.
+
+    Only changes the explicit local dry-run delivery preview. Never runs in
+    GitHub Actions, a scheduled cycle or a sending run; a fixture reference
+    does not establish production provenance.
+    """
+    if not _env_on("KLD_E2W_PREVIEW_OFFLINE"):
+        return None
+    if os.getenv("GITHUB_ACTIONS", "").lower() == "true" or os.getenv("GITHUB_EVENT_NAME", "").strip():
+        return None
+    ref = (os.getenv("KLD_E2W_PREVIEW_FIXTURE_REF") or "").strip()
+    out_dir = (os.getenv("KLD_E2W_PREVIEW_DIR") or "").strip()
+    if send or not use_format_v2 or not ref.startswith("fixture:") or len(ref) <= len("fixture:") or not out_dir:
+        logging.warning("KLD_E2W_PREVIEW_SKIPPED: requires dry-run, FORMAT_V2, fixture ref and output dir")
+        return None
+    from tools.e2w_r2_guarded_kld import digest, preview_guarded
+
+    preview = preview_guarded(
+        final_text, source=source_text, expected_date=target_date,
+        edition="morning" if mode.startswith("morn") else "evening", body_sha256=digest(final_text),
+        source_sha256=digest(source_text), provenance="SYNTHETIC_GUARD_OUTPUT", source_ref=ref,
+        visibility_context=visibility_context,
+    )
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "before.txt").write_text(final_text, encoding="utf-8")
+    (out / "source.txt").write_text(source_text, encoding="utf-8")
+    (out / "after.txt").write_text(preview.body, encoding="utf-8")
+    (out / "preview.json").write_text(json.dumps({
+        "state": preview.state, "reason": preview.reason, "lead": preview.lead,
+        "read3": preview.read3, "read15": preview.read15, "provenance": preview.provenance,
+        "production_eligible": preview.production_eligible, "source_ref": ref,
+        "body_sha256": digest(final_text), "source_sha256": digest(source_text),
+        "preview_sha256": digest(preview.body),
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+    logging.info("KLD_E2W_PREVIEW: state=%s reason=%s", preview.state, preview.reason)
+    return preview
+
+
 async def main() -> None:
     parser = argparse.ArgumentParser(description="Safe post builder for Kaliningrad VayboMeter")
     parser.add_argument("--mode", choices=["morning", "evening"], default=os.getenv("POST_MODE", "evening"))
@@ -1782,7 +1825,14 @@ async def main() -> None:
         print("\n===== FORMAT_V2 SAFETY SUMMARY =====\n")
         print(validation_summary(final_result))
 
-    chunks = split_telegram_text(final_result.text)
+    e2w_preview = _kld_e2w_preview_offline(
+        final_result.text, str(raw_msg or legacy_result.text), mode,
+        base_date.add(days=day_offset).to_date_string(), send=bool(args.send or cycle is not None),
+        use_format_v2=use_format_v2, visibility_context=visibility_context,
+    )
+    delivery_text = (e2w_preview.body if e2w_preview is not None
+                     and e2w_preview.state == "PREVIEW_ONLY" else final_result.text)
+    chunks = split_telegram_text(delivery_text)
 
     print("\n===== RAW MESSAGE BEGIN =====\n")
     print(raw_msg)
@@ -1790,7 +1840,7 @@ async def main() -> None:
     print("\n===== LEGACY SAFETY SUMMARY =====\n")
     print(validation_summary(legacy_result))
     print(f"\n===== {final_label} BEGIN =====\n")
-    print(final_result.text)
+    print(delivery_text)
     print(f"\n===== {final_label} END =====\n")
 
     if not args.send:
