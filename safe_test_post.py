@@ -1755,6 +1755,8 @@ async def main() -> None:
         "--semantic-facts-out", default="",
         help="R5-A offline capture only: optional pre-sanitize verified facts JSON; not used by daily workflow.",
     )
+    parser.add_argument("--event-first-scheduled", action="store_true",
+                        help="Opt-in scheduled image-first text ordering; never sends.")
     parser.add_argument("--send", action="store_true", help="Actually send to CHANNEL_ID_TEST / --chat-id. Omit for dry-run.")
     parser.add_argument("--no-test-label", action="store_true", help="Do not prepend the 'Test safe post' label when sending.")
     args = parser.parse_args()
@@ -1848,6 +1850,21 @@ async def main() -> None:
     )
     delivery_text = (e2w_preview.body if e2w_preview is not None
                      and e2w_preview.state == "PREVIEW_ONLY" else final_result.text)
+    if (args.event_first_scheduled and os.getenv("KLD_E2W_PRODUCTION_ENABLED") == "1"
+            and cycle is not None and use_format_v2 and not args.send and not args.to_test
+            and not args.chat_id and args.visibility_context_out and not args.semantic_facts_out):
+        from tools.e2w_r2_guarded_kld import digest, reorder_scheduled
+        scheduled = reorder_scheduled(
+            final_result.text, raw_msg=raw_msg, expected_date=base_date.add(days=day_offset).to_date_string(),
+            edition=mode, visibility_context=_visibility_context_sidecar_payload(visibility_context, mode=mode),
+        )
+        if scheduled is not None:
+            if scheduled.state == "SCHEDULED_REORDER" and scheduled.production_eligible:
+                delivery_text = scheduled.body
+            logging.info("KLD_E2W_SCHEDULED: state=%s reason=%s before=%s after=%s",
+                         scheduled.state, scheduled.reason, digest(final_result.text), digest(delivery_text))
+        else:
+            logging.info("KLD_E2W_SCHEDULED: state=REFUSED")
     chunks = split_telegram_text(delivery_text)
 
     print("\n===== RAW MESSAGE BEGIN =====\n")

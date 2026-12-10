@@ -37,6 +37,9 @@ PRIORITY = {"hazard": 0, "caution": 1, "limitation": 1,
             "geomag": 3, "radiation": 3}
 SAFETY = {"hazard", "caution", "limitation"}
 MODES = {"ARCHIVE_GUARD_REPLAY", "SYNTHETIC_GUARD_OUTPUT"}
+# Distinct internal scheduled collector ordering; never a fixture/replay mode.
+SCHEDULED_PROVENANCE = "KLD_SCHEDULED_COLLECTOR_OUTPUT"
+SCHEDULED_KINDS = SAFETY | {"visibility"}
 ENV_PREFIXES = {"visibility": ("🌫 Видимость:",),
                 "air": ("🏭 Воздух:", "🏭 Воздух сейчас:", "🏭 Воздух завтра:"),
                 "uv": ("☀️ УФ ",), "geomag": ("🛰 Пик Kp за 24 ч:",),
@@ -133,7 +136,7 @@ def _eligible(signal: Signal, provenance: str, edition: str) -> bool:
     if signal.kind == "hazard":
         # No verified historical provider snapshot is available in this R1.
         # A text replay must not become a confirmed hazard via this adapter.
-        return (provenance == "SYNTHETIC_GUARD_OUTPUT"
+        return (provenance in {"SYNTHETIC_GUARD_OUTPUT", SCHEDULED_PROVENANCE}
                 and s.startswith(HAZARD_PREFIXES) and not UNCERTAIN.search(s))
     if signal.kind == "caution":
         return CAUTION_MATCH(s)
@@ -197,10 +200,22 @@ def build_preview(body: str, *, expected_date: str, edition: str,
                   expected_body_sha256: str, provenance: str,
                   signals: tuple[Signal, ...] = (),
                   astro_scoped: frozenset[int] = frozenset(), pinned: int = 0) -> Preview:
+    """Offline API: never accept scheduled collector provenance."""
+    return _build_ordered(body, expected_date=expected_date, edition=edition,
+                          expected_body_sha256=expected_body_sha256, provenance=provenance,
+                          signals=signals, astro_scoped=astro_scoped, pinned=pinned)
+
+
+def _build_ordered(body: str, *, expected_date: str, edition: str,
+                   expected_body_sha256: str, provenance: str,
+                   signals: tuple[Signal, ...] = (),
+                   astro_scoped: frozenset[int] = frozenset(), pinned: int = 0,
+                   scheduled_ref: str | None = None) -> Preview:
     """Move exact reviewed standalone lines; leave all other bytes/lines intact.
 
     A caller must supply reviewed signals from the existing regional guards;
-    their presence is not proof of freshness. No production mode is supported.
+    their presence is not proof of freshness. The private scheduled entry is
+    restricted to the same-run collector adapter, never a fixture reference.
     Indexes are zero-based in the returned full body split on LF, and are not
     cropped texts. Unknown warning grammar prevents any reordering.
     """
@@ -212,7 +227,16 @@ def build_preview(body: str, *, expected_date: str, edition: str,
     def blocked(reason: str) -> Preview:
         return Preview("BLOCKED", reason, body, "", (), (), all_indexes, provenance)
 
-    if not isinstance(provenance, str) or provenance not in MODES or expected_body_sha256 != digest(body):
+    live = scheduled_ref is not None
+    if live:
+        provenance_ok = (provenance == SCHEDULED_PROVENANCE
+                         and isinstance(scheduled_ref, str)
+                         and re.fullmatch(r"run:[1-9]\d*:1:" + re.escape(edition)
+                                          + ":" + re.escape(expected_date)
+                                          + r":[0-9a-f]{64}", scheduled_ref) is not None)
+    else:
+        provenance_ok = isinstance(provenance, str) and provenance in MODES
+    if not provenance_ok or expected_body_sha256 != digest(body):
         return blocked("provenance/body digest mismatch")
     if not isinstance(signals, tuple) or edition not in ("morning", "evening") or "\r" in body or "\x00" in body:
         return blocked("unsupported edition or line separator")
@@ -234,7 +258,9 @@ def build_preview(body: str, *, expected_date: str, edition: str,
                 isinstance(x, str) and x.strip() for x in (signal.text, signal.scope_anchor,
                 signal.time_anchor, signal.evidence_ref)):
             return blocked("invalid reviewed signal")
-        ref_ok = (bool(re.fullmatch(r"git:" + re.escape(REPOSITORY) + r"@[0-9a-f]{40}:[^\s]+", signal.evidence_ref))
+        ref_ok = (signal.kind in SCHEDULED_KINDS and signal.evidence_ref == scheduled_ref
+                  if live else
+                  bool(re.fullmatch(r"git:" + re.escape(REPOSITORY) + r"@[0-9a-f]{40}:[^\s]+", signal.evidence_ref))
                   if provenance == "ARCHIVE_GUARD_REPLAY" else signal.evidence_ref.startswith("fixture:")
                   and len(signal.evidence_ref) > len("fixture:"))
         if not ref_ok:

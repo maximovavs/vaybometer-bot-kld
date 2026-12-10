@@ -6,17 +6,20 @@ The resulting Preview is not publication permission or provider authentication.
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 import hashlib
+import logging
+import os
 import re
 
 from post_safety import sanitize_post_text, split_telegram_text, _promote_vaybometer_after_title
 from visibility_context import visibility_condition_from_text
 from tools.e2_weather_event_first_kld import (
     Signal, Preview, build_preview, digest, TITLE_MATCH, MODES, _inline, ASTRO_BACKGROUND_PREFIX, ASTRO_BACKGROUND_ROW,
+    SCHEDULED_PROVENANCE, REPOSITORY, _build_ordered,
 )
 
 ARCHIVE_SHA256 = "3cfe2852dc2319d9e6308c3b95f88c8c169a7d38553bd9f52b4aa74c29a45eef"
@@ -245,9 +248,9 @@ def _qualify(body, source, edition, day, provenance, ref):
         for row in qualified.splitlines():
             if row == _KLD_MORNING_STORM_CAUTION:
                 expected[row] = "caution"
-            elif row in explicit and provenance == "SYNTHETIC_GUARD_OUTPUT":
+            elif row in explicit and provenance in {"SYNTHETIC_GUARD_OUTPUT", SCHEDULED_PROVENANCE}:
                 expected[row] = "hazard"
-    elif provenance == "SYNTHETIC_GUARD_OUTPUT":
+    elif provenance in {"SYNTHETIC_GUARD_OUTPUT", SCHEDULED_PROVENANCE}:
         reasons = _kld_evening_warning_reasons(source)
         if reasons:
             expected["⚠️ Штормовое предупреждение: " + ", ".join(reasons) + "."] = "hazard"
@@ -307,3 +310,97 @@ def _visual_parity(before, after, edition, visibility_context):
         d.pop("message")  # The intentionally reordered text; all other payload fields must match.
         return d, extract_kld_cover_facts(text, post_type=edition)
     return decision(before) == decision(after)
+
+
+def _scheduled_visibility(body, source, edition, day, ref, context):
+    from visibility_context import (KldVisibilityContext, build_kld_visibility_line,
+                                    normalize_visibility_m, MORNING_HOUR_FROM, MORNING_HOUR_TO)
+    # Only the existing same-run forecast context; no current-only observation
+    # or unbound text is upgraded. The collector already selected the local window.
+    if (type(context) is not KldVisibilityContext
+            or context.location_label != "Калининград"
+            or context.target_date != day.isoformat()
+            or context.confidence not in {"medium", "high"}
+            or context.evidence_source not in {"hourly_morning", "hourly_morning+air_quality"}
+            or normalize_visibility_m(context.effective_visibility_m) is None):
+        return []
+    try:
+        when = datetime.fromisoformat(context.observation_time.replace("Z", "+00:00"))
+        if when.tzinfo is not None:
+            when = when.astimezone(ZoneInfo("Europe/Kaliningrad"))
+    except (AttributeError, ValueError, OverflowError):
+        return []
+    if when.date() != day or not MORNING_HOUR_FROM <= when.hour <= MORNING_HOUR_TO:
+        return []
+    row = build_kld_visibility_line(context, post_type=edition)
+    return [signal for signal in _environment_signals(body, source, edition, day, ref)
+            if signal.text == row]
+
+
+def reorder_scheduled(body: str, *, raw_msg, expected_date: str, edition: str,
+                      visibility_context=None) -> Preview | None:
+    """Reorder an existing guarded collector result, not authenticate a provider.
+
+    This is used only by the explicit scheduled image-first preview entry point.
+    It cannot send, fetch weather, change a receipt or enable the offline API.
+    A run reference binds this invocation's source and edition, not TLS evidence.
+    """
+    if (os.getenv("KLD_E2W_PRODUCTION_ENABLED") != "1"
+            or edition not in {"morning", "evening"}
+            or os.getenv("GITHUB_ACTIONS") != "true"
+            or os.getenv("GITHUB_EVENT_NAME") != "schedule"
+            or os.getenv("GITHUB_RUN_ATTEMPT") != "1"
+            or os.getenv("GITHUB_REPOSITORY") != REPOSITORY
+            or os.getenv("GITHUB_REF") != "refs/heads/main"
+            or os.getenv("GITHUB_WORKFLOW_REF") != REPOSITORY + "/.github/workflows/daily_post_klg.yml@refs/heads/main"
+            or not re.fullmatch(r"[1-9]\d*", os.getenv("GITHUB_RUN_ID", ""))
+            or os.getenv("KLD_E2W_PREVIEW_FIXTURE_REF")
+            or os.getenv("KLD_E2W_PREVIEW_OFFLINE", "").lower() in {"1", "true", "yes", "on"}
+            or os.getenv("KLD_SEMANTIC_QA_ENABLED", "").lower() in {"1", "true", "yes", "on"}):
+        return None
+    from kld_evening_cycle import active_cycle
+    from post_common import KldMorningMessage, KldEveningMessage
+
+    cycle = active_cycle(edition)
+    if cycle is None:
+        return None
+    # Never turn a temporal guard failure into a successful editorial fallback.
+    cycle.require_open()
+    cycle.require_target(expected_date)
+    cycle.require_text(body)
+    def block(reason):
+        return _blocked(body, reason, SCHEDULED_PROVENANCE)
+
+    expected_type = KldMorningMessage if edition == "morning" else KldEveningMessage
+    if type(raw_msg) is not expected_type or raw_msg.semantic_qa_source is not None:
+        return block("same-invocation collector output required")
+    source = str(raw_msg)
+    day = date.fromisoformat(expected_date)
+    if not _source_title_matches(source, day, edition):
+        return block("source region, edition or date mismatch")
+    ref = f"run:{os.environ['GITHUB_RUN_ID']}:1:{edition}:{expected_date}:{digest(source)}"
+    try:
+        if not _sanitizer_fixed_point(body):
+            return block("input is not finalized sanitized text")
+        qualified = _qualify(body, source, edition, day, SCHEDULED_PROVENANCE, ref)
+        if qualified is None:
+            return block("existing safety guard does not validate this body")
+        signals = tuple(qualified + _scheduled_visibility(
+            body, source, edition, day, ref, raw_msg.visibility_context))
+        # No fixture-bound NOAA or unbound AQI/UV/radiation promotion.
+        p = _build_ordered(body, expected_date=expected_date, edition=edition,
+                           expected_body_sha256=digest(body), provenance=SCHEDULED_PROVENANCE,
+                           signals=signals, astro_scoped=_astro_background_proof(body, source),
+                           scheduled_ref=ref)
+        if p.state != "PREVIEW_ONLY":
+            return p
+        if not _delivery_integrity(body, p) or not _visual_parity(body, p.body, edition, visibility_context):
+            return block("delivery or visual semantic parity mismatch")
+    except Exception as exc:
+        # Optional ordering must never break the already finalized baseline.
+        # Temporal checks are deliberately outside this exception boundary.
+        logging.warning("KLD_E2W_SCHEDULED: ordering fallback (%s)", type(exc).__name__)
+        return block("optional ordering exception")
+    cycle.require_open()
+    cycle.require_text(p.body)
+    return replace(p, state="SCHEDULED_REORDER", production_eligible=True)
