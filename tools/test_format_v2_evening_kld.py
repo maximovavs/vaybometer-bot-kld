@@ -561,7 +561,7 @@ def kld_p0b_wmo_warning_without_hourly_alert() -> None:
         with patch.multiple(
             post_common, pendulum=fake_pendulum, DAY_OFFSET=1, ASTRO_OFFSET=1,
             get_sunrise_sunset=lambda *_a, **_k: ("08:40", "16:05"),
-            get_weather=lambda *_a, **_k: {"daily": {"weathercode": [code]}},
+            get_weather=lambda *_a, **_k: {"timezone": "Europe/Kaliningrad", "daily": {"time": ["2026-11-27"], "weathercode": [code]}},
             _daily_index_for_offset=lambda *_a, **_k: 0,
             day_night_stats=lambda *_a, **_k: {"t_day_max": 6.0, "t_night_min": 1.0},
             pick_tomorrow_header_metrics=lambda *_a, **_k: (3.3, 200, 1012, "→"),

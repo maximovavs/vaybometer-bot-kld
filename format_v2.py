@@ -1373,7 +1373,7 @@ _KLD_MISSING_CORE_PLAN = "✅ План: перед выходом проверь
 
 def _morning_core_weather_available(weather_line: str) -> bool:
     p = _plain(_normalize_weather_line(weather_line or "")).replace("\u00a0", " ")
-    if not p:
+    if not p or "погодные данные неполные" in p.casefold():
         return False
     has_temp = bool(
         re.search(r"-?\d+(?:[\.,]\d+)?\s*/\s*-?\d+(?:[\.,]\d+)?\s*°\s*C?", p, flags=re.I)
