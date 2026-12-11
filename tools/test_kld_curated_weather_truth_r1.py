@@ -144,6 +144,110 @@ class CuratedWeatherTruth(unittest.TestCase):
             self.assert_aborts_before_atlas(meta, "\n".join(rows))
 
 
+class RecoveredCoastalWeatherTruth(unittest.TestCase):
+    """The real source parser, not a pre-classified metadata fixture."""
+
+    assert_aborts_before_atlas = CuratedWeatherTruth.assert_aborts_before_atlas
+
+    def parsed(self, main, coast="🌊 Балтийск: 17/13 °C • 🌊 20°C • волна 0.4 м", *,
+               extra="", day="20.07.2026", mode="evening"):
+        from kld_informative_cover import extract_kld_cover_facts
+        from visual_context_kld import build_visual_context
+
+        message = "\n".join((f"Калининград ({day})", main, coast, extra, "#Калининград"))
+        context = build_visual_context(message, post_type=mode)
+        facts = extract_kld_cover_facts(message, post_type=mode)
+        return message, context, facts
+
+    def assert_selected(self, message, facts, expected, mode="evening"):
+        from kld_informative_cover import validate_kld_cover_semantics
+
+        before = deepcopy(facts)
+        scenario, asset, pool = curated.select_asset(facts, post_type=mode, source_text=message)
+        self.assertEqual(scenario, expected)
+        self.assertIn(asset, pool)
+        candidate = dict(facts, curated_scenario=scenario, curated_asset_id=asset)
+        self.assertTrue(validate_kld_cover_semantics(message, candidate, post_type=mode)["valid"])
+        self.assertEqual(facts, before)
+
+    def test_real_parser_recovers_only_qualified_cloudiness(self):
+        for mode in ("morning", "evening"):
+            for day, expected in (("20.07.2026", "overcast"), ("20.12.2026", "winter_overcast")):
+                for condition in ("☁️ облачно", "пасмурно"):
+                    with self.subTest(mode=mode, day=day, condition=condition):
+                        message, context, facts = self.parsed(
+                            f"🏙 Калининград — 18/12 °C • {condition} • 💨 3 м/с",
+                            day=day, mode=mode,
+                        )
+                        self.assertEqual(context.weather_main, "unknown")
+                        self.assertEqual(context.evidence["weather_source_used"], "coastal")
+                        self.assertEqual(facts["weather"]["weather_main"], "unknown")
+                        self.assert_selected(message, facts, expected, mode)
+                        self.assertIsNone(facts["actual_values"]["gust_mps"])
+                        self.assertIsNone(facts["actual_values"]["visibility_m"])
+
+    def test_real_parser_coastal_priority_and_editorial_contamination(self):
+        cases = (
+            ("☁️ облачно", "☀️ ясно", "clear", "clear"),
+            ("☀️ ясно", "☁️ облачно", "cloudy", "overcast"),
+        )
+        for inland, coast, known, expected in cases:
+            with self.subTest(inland=inland, coast=coast):
+                message, context, facts = self.parsed(
+                    f"🏙 Калининград — 18/12 °C • {inland} • 💨 3 м/с",
+                    f"🌊 Балтийск: 17/13 °C • {coast} • 🌊 20°C",
+                    extra="🧭 Главный сценарий: облачно.",
+                )
+                self.assertEqual(context.weather_main, known)
+                self.assert_selected(message, facts, expected)
+
+    def test_real_parser_unknown_incomplete_ambiguous_never_renders(self):
+        cases = (
+            ("", ""),
+            ("🏙 Калининград — 18/12 °C • — • 💨 н/д", ""),
+            ("🏙 Калининград — н/д • — • 💨 н/д", "☁️ облачно"),
+            ("🏙 Калининград — 18/12 °C • —", "🧭 Главный сценарий: облачно."),
+            ("🏙 Калининград — 18/12 °C • —", "✅ План: 18/12 °C • облачно"),
+            ("🏙 Калининград — 18/12 °C • ☀️ ясно", ""),
+            ("🏙 Калининград — 18/12 °C • облачно возможно", ""),
+            ("🏙 Калининград — 18/12 °C • не облачно", ""),
+            ("🏙 Калининград — 18/12 °C • облачно • погодные данные неполные", ""),
+            ("🏙 Калининград — 18/12 °C • облачно", "⚠️ Погодные данные неполные."),
+            ("🏙 Калининград — 18/12 °C • облачно", "Гурьевск: 18/12 °C • ясно"),
+            ("🏙 Калининград — 18/12 °C • облачно", "Калининград: 18/12 °C • ясно"),
+            ("", "📻 <b>Астрособытия</b>\n🏙 Калининград — 18/12 °C • облачно"),
+        )
+        for main, extra in cases:
+            with self.subTest(main=main, extra=extra):
+                message, context, facts = self.parsed(main, extra=extra)
+                self.assertEqual(context.weather_main, "unknown")
+                self.assert_aborts_before_atlas(facts, message, "evening")
+
+    def test_real_parser_missing_numeric_values_not_invented(self):
+        message, context, facts = self.parsed("🏙 Калининград — н/д • — • 💨 н/д", coast="")
+        self.assertEqual(context.weather_main, "unknown")
+        self.assertTrue(all(value is None for value in facts["actual_values"].values()), facts)
+        self.assertEqual(facts["facts"], [])
+        self.assert_aborts_before_atlas(facts, message, "evening")
+
+    def test_real_parser_confirmed_hazards_precede_recovery(self):
+        cases = (
+            ("🌧 дождь", "", "rain_evening"),
+            ("❄ снег", "", "snow"),
+            ("туман", "", "fog"),
+            ("сильный ветер", "", "strong_wind"),
+            ("☁️ облачно", "⚠️ Штормовое предупреждение: гроза.", "winter_overcast"),
+            ("☁️ облачно", "⚠️ Штормовое предупреждение: сильный снег.", "snow"),
+        )
+        for condition, extra, expected in cases:
+            with self.subTest(condition=condition, extra=extra):
+                message, _, facts = self.parsed(
+                    f"🏙 Калининград — 2/1 °C • {condition} • 💨 3 м/с",
+                    extra=extra, day="20.12.2026",
+                )
+                self.assert_selected(message, facts, expected)
+
+
 class ImageFirstWeatherTruth(unittest.TestCase):
     """Exercise the unchanged orchestration with actual selector aborts and no I/O delivery."""
 
@@ -187,8 +291,11 @@ class ImageFirstWeatherTruth(unittest.TestCase):
                 self.assertEqual(cmd, ["image"])
                 self.assertEqual((root / "message.txt").read_text().strip(), body)
                 try:
+                    from kld_informative_cover import extract_kld_cover_facts
+                    facts = extract_kld_cover_facts(body, post_type=mode)
+                    self.assertEqual(facts["weather"]["weather_main"], "unknown")
                     curated.render_curated_cover(
-                        metadata({"weather_main": "unknown"}, temps=(None, None)),
+                        facts,
                         post_type=mode, source_text=body, output_path=root / "cover.png",
                     )
                 except RuntimeError as exc:
@@ -264,7 +371,7 @@ class ImageFirstWeatherTruth(unittest.TestCase):
 def run_suite():
     loader = unittest.defaultTestLoader
     suite = unittest.TestSuite(loader.loadTestsFromTestCase(cls) for cls in (
-        CuratedWeatherTruth, ImageFirstWeatherTruth,
+        CuratedWeatherTruth, RecoveredCoastalWeatherTruth, ImageFirstWeatherTruth,
     ))
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     if not result.wasSuccessful():
