@@ -522,7 +522,11 @@ def _kld_visibility_for_post(
     semantic_capture: Optional[Dict[str, Any]] = None,
 ) -> tuple[KldVisibilityContext, Optional[str]]:
     payload: Dict[str, Any] = weather_data if isinstance(weather_data, dict) else {}
-    if not visibility_payload_has_morning_window(payload, target_date=target_date, tz=tz_name):
+    needs_visibility = not visibility_payload_has_morning_window(payload, target_date=target_date, tz=tz_name)
+    # The forecast-first provider can cover visibility without an authenticated
+    # R5 capture. An explicit capture request must not depend on that coverage.
+    needs_capture = semantic_capture is not None and "_kld_r5_capture" not in payload
+    if needs_visibility or needs_capture:
         try:
             dedicated = get_visibility_weather(
                 KLD_LAT,
@@ -540,11 +544,13 @@ def _kld_visibility_for_post(
                 # values, which would otherwise invalidate the raw hash.
                 import copy
                 semantic_capture["source"] = copy.deepcopy(dedicated)
-            if post_type.startswith("morn") and not isinstance(dedicated.get("current"), dict):
-                current = payload.get("current")
-                if isinstance(current, dict):
-                    dedicated["current"] = current
-            payload = dedicated
+            # A capture-only request supplies evidence, not replacement weather.
+            if needs_visibility:
+                if post_type.startswith("morn") and not isinstance(dedicated.get("current"), dict):
+                    current = payload.get("current")
+                    if isinstance(current, dict):
+                        dedicated["current"] = current
+                payload = dedicated
 
     if semantic_capture is not None and "_kld_r5_capture" in payload and "source" not in semantic_capture:
         import copy
