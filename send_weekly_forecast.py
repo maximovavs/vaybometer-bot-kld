@@ -24,7 +24,7 @@ from editorial_voice import build_weekly_meaning
 from weekly_cover import render_weekly_cover
 from kld_weekly_cycle import WeeklyCycleError, active_weekly_cycle
 from weekly_snapshot import (
-    WIND_EVIDENCE_CONTRACT,
+    WIND_EVIDENCE_CONTRACT, TEMPERATURE_EVIDENCE_CONTRACT, temperature_c,
     build_snapshot_candidate as _make_weekly_snapshot,
     nonnegative_wind_ms,
     derive_delta_lines,
@@ -259,12 +259,14 @@ def _payload_weekly_coverage(
 
 def _snapshot_weather_days(weather_payload: dict[str, Any], start: date) -> list[dict[str, Any]]:
     rows=_daily_rows(weather_payload,start)
+    thermal = _weekly_temperature_samples(weather_payload, start)
     winds, gusts = _weekly_wind_samples(weather_payload, start)
     rain = _weekly_rain_samples(weather_payload, start)
     amounts = _weekly_precipitation_amounts(weather_payload, start)
     result=[]
     for row in rows:
-        result.append({"date":row["date"].isoformat(),"tmax":_num(row.get("tmax")),"tmin":_num(row.get("tmin")),
+        hi, lo = thermal.get(row["date"], (None, None))
+        result.append({"date":row["date"].isoformat(),"tmax":hi,"tmin":lo,
             "wind":winds.get(row["date"]),"gust":gusts.get(row["date"]),"rainy":rain.get(row["date"]),"precip_sum":amounts.get(row["date"])})
     return result
 
@@ -282,7 +284,8 @@ def _build_snapshot_candidate(start: date, weather_payload: dict[str, Any], sea_
                 day["precip_sum"] = None
     return _make_weekly_snapshot(region=SNAPSHOT_REGION,week_start=start,weather_days=weather_days,
         weather_coverage_days=coverage_days,weather_coverage_complete=coverage_complete,sea_temps=sea_temps,
-        expected_sea_samples=len(SEA_POINTS), wind_evidence_contract=WIND_EVIDENCE_CONTRACT)
+        expected_sea_samples=len(SEA_POINTS), wind_evidence_contract=WIND_EVIDENCE_CONTRACT,
+        temperature_evidence_contract=TEMPERATURE_EVIDENCE_CONTRACT)
 
 
 # Same WMO hazard taxonomy as post_common._KLD_EVENING_WMO_HAZARD.
@@ -353,6 +356,46 @@ def _weekly_unit_confirmed(payload: dict[str, Any], field: str, normalized_key: 
                 if isinstance(units, dict) and key in units]
     return (all(isinstance(units, dict) for units, _ in unit_sources)
             and bool(declared) and all(unit == expected for unit in declared))
+
+
+def _weekly_temperature_samples(payload: dict[str, Any], start: date) -> dict[date, tuple[float | None, float | None]]:
+    """One dated Celsius projection for daily display, summary and snapshots."""
+    daily = payload.get("daily")
+    meta = payload.get("_weekly_meta", {})
+    if not isinstance(daily, dict) or not isinstance(meta, dict):
+        return {}
+    if "time" in daily and "date" in daily and daily["time"] != daily["date"]:
+        return {}
+    days = _week_dates(start)
+    if any(key in meta and meta[key] != value for key, value in (
+        ("requested_start", days[0].isoformat()),
+        ("requested_end", days[-1].isoformat()),
+    )):
+        return {}
+
+    def series(field):
+        sources = (payload.get("daily_units", {}), meta.get("source_daily_units", {}))
+        normalized = meta.get("normalized_units", {})
+        if not all(isinstance(obj, dict) for obj in (*sources, normalized)):
+            return {}
+        declared = [obj[field] for obj in sources if field in obj]
+        # The collector annotates requested normalized units even if the
+        # response omits them. Require an actual source declaration.
+        if not declared or any(unit not in ("°C", "celsius") for unit in declared):
+            return {}
+        if "temperature" in normalized and normalized["temperature"] not in ("°C", "celsius"):
+            return {}
+        return {day: temperature_c(value) for day, value in
+                _aligned_weekly_samples(payload, start, (field,)).items()}
+
+    highs, lows = series("temperature_2m_max"), series("temperature_2m_min")
+    result = {}
+    for day in days:
+        hi, lo = highs.get(day), lows.get(day)
+        if hi is not None and lo is not None and hi < lo:
+            hi = lo = None
+        result[day] = (hi, lo)
+    return result
 
 
 def _weekly_precipitation_amounts(payload: dict[str, Any], start: date) -> dict[date, float | None]:
@@ -718,6 +761,112 @@ def _plan_lines(metrics: dict[str, Any], poor_air: bool, elevated_kp: bool, luna
     return lines[:5]
 
 
+def _weekly_editorial_days(payload: dict[str, Any], start: date, metrics: dict[str, Any]) -> list[str]:
+    """Dated display only; never authorize a local activity or change the snapshot."""
+    daily = payload.get("daily")
+    meta = payload.get("_weekly_meta", {})
+    if not isinstance(daily, dict) or not isinstance(meta, dict):
+        return []
+    if "time" in daily and "date" in daily and daily["time"] != daily["date"]:
+        return []
+    expected_days = _week_dates(start)
+    if any(key in meta and meta[key] != value for key, value in (
+        ("requested_start", expected_days[0].isoformat()),
+        ("requested_end", expected_days[-1].isoformat()),
+    )):
+        return []
+
+    def series(names, unit_key=None, accepted=()):
+        present = [name for name in names if name in daily]
+        projections = []
+        for name in present:
+            if unit_key:
+                declarations = ((payload.get("daily_units", {}), name),
+                                (meta.get("source_daily_units", {}), name),
+                                (meta.get("normalized_units", {}), unit_key))
+                if not all(isinstance(obj, dict) for obj, _ in declarations):
+                    return {}
+                units = [obj[key] for obj, key in declarations if key in obj]
+                if not units or any(unit not in accepted for unit in units):
+                    return {}
+            projections.append(_aligned_weekly_samples(
+                payload, start, (name,), wind=unit_key == "wind_speed"))
+        if not projections:
+            return {}
+        return {day: _num(value) for day, value in projections[0].items()
+                if type(value) in (int, float) and _num(value) is not None
+                and all(type(other.get(day)) in (int, float) and other[day] == value
+                        for other in projections[1:])}
+
+    thermal = _weekly_temperature_samples(payload, start)
+    winds = series(("wind_speed_10m_max", "windspeed_10m_max"), "wind_speed", ("m/s",))
+    gusts = series(("wind_gusts_10m_max", "windgusts_10m_max"), "wind_speed", ("m/s",))
+    probabilities = series(("precipitation_probability_max",), "precipitation_probability", ("%",))
+    codes = (series(("weathercode", "weather_code"))
+             if meta.get("weather_code_system") == "wmo" else {})
+    rain = _weekly_rain_samples(payload, start)
+    rows, difficult, quieter = [], [], []
+    complete = True
+    any_fact = False
+
+    def fmt(value):
+        return str(value).removesuffix(".0")
+
+    for day in _week_dates(start):
+        label = day.strftime("%d.%m")
+        hi, lo = thermal.get(day, (None, None))
+        wind, gust, prob, code = winds.get(day), gusts.get(day), probabilities.get(day), codes.get(day)
+        wind, gust = nonnegative_wind_ms(wind), nonnegative_wind_ms(gust)
+        if wind is not None and gust is not None and gust < wind:
+            wind = gust = None
+        if prob is not None and not 0 <= prob <= 100:
+            prob = None
+        if code not in _WEEKLY_WMO_CODES:
+            code = None
+        verified = all(value is not None for value in (hi, lo, wind, gust, prob, code))
+        complete = complete and verified
+        facts = []
+        if hi is not None:
+            facts.append(f"макс. {fmt(hi)}°C")
+        if lo is not None:
+            facts.append(f"мин. {fmt(lo)}°C")
+        if wind is not None:
+            facts.append(f"ветер до {fmt(wind)} м/с")
+        if gust is not None:
+            facts.append(f"порывы до {fmt(gust)} м/с")
+        if prob is not None:
+            facts.append(f"вероятность осадков до {fmt(prob)}%")
+        hazard = _WEEKLY_WMO_HAZARD.get(code)
+        rain_signal = rain.get(day) is True and (
+            (prob is not None and prob >= 40) or code in RAIN_CODES)
+        notable_wind = gust is not None and gust >= 10
+        storm = gust is not None and gust >= weather_text.STORM_GUST_MS
+        if storm:
+            facts.append("штормовые порывы")
+        if hazard:
+            facts.append(hazard)
+        elif rain_signal and (prob is None or prob < 40):
+            facts.append("сигнал осадков")
+        if hazard or rain_signal or notable_wind:
+            difficult.append(label)
+        elif (verified and rain.get(day) is False and code in (0, 1, 2, 3)
+              and lo > 0 and prob < 40 and gust < 10):
+            quieter.append(label)
+        any_fact = any_fact or bool(facts)
+        rows.append(label + " — " + ("; ".join(facts) if facts else "нет подтверждённых показателей"))
+
+    if not any_fact:
+        return []
+    out = ["По дням · Калининград (суточный прогноз):", *rows]
+    if difficult:
+        out.append("Сложнее по осадкам, ветру и явлениям: " + ", ".join(difficult) + ".")
+    if (complete and _weekly_evidence_state(metrics) == _EVIDENCE_COMPLETE
+            and difficult and quieter and not metrics.get("hazards")):
+        out.append("Относительно благоприятнее по осадкам и ветру: " + ", ".join(quieter)
+                   + "; не подтверждение безопасности.")
+    return out
+
+
 def build_weekly_forecast(
     start: date | None = None,
     *,
@@ -738,6 +887,9 @@ def build_weekly_forecast(
     astro_events = _load_astro_events(start, astro_events_paths)
 
     rows = _daily_rows(weather_payload or {}, start)
+    thermal = _weekly_temperature_samples(weather_payload or {}, start)
+    for row in rows:
+        row["tmax"], row["tmin"] = thermal.get(row["date"], (None, None))
     metrics = _weather_metrics(rows)
     # Use the same calendar coverage contract as _build_snapshot_candidate.
     # Keep the stricter display/decision gate for unverified units unchanged.
@@ -754,9 +906,9 @@ def build_weekly_forecast(
     metrics["calendar_coverage_complete"] = calendar_complete
     metrics["coverage_complete"] = coverage_complete
     # Do not present a whole-week temperature range from a partial set of days.
-    # Use the same finite-number parsing as the independent snapshot metrics.
+    # Only the shared date/unit-qualified projection may supply temperature.
     metrics["temperature_complete"] = len(rows) == 7 and all(
-        _num(row.get(key)) is not None for row in rows for key in ("tmax", "tmin")
+        row[key] is not None for row in rows for key in ("tmax", "tmin")
     )
     air, poor_air = _air_line(air_data or {})
     space, elevated_kp = _space_line(kp_tuple)
@@ -767,6 +919,9 @@ def build_weekly_forecast(
     plan = _plan_lines(metrics, poor_air, elevated_kp, lunar)
     water_sport = _water_sport_lines(metrics)
     weekly_meaning = _weekly_meaning(start, metrics)
+    if _weekly_evidence_state(metrics) == _EVIDENCE_COMPLETE:
+        weekly_meaning = "Прогноз погоды — для Калининграда; условия других районов уточнять отдельно."
+    day_lines = _weekly_editorial_days(weather_payload or {}, start, metrics)
     delta_section = ["", "↔️ К прошлому недельному прогнозу", *delta_lines] if delta_lines and calendar_complete else []
 
     lines = [
@@ -790,6 +945,9 @@ def build_weekly_forecast(
         "🏭 Воздух сейчас",
         air,
         "",
+        "✅ Как прожить неделю",
+        *plan,
+        "",
         "🧲 Космопогода сейчас",
         space,
         "",
@@ -797,15 +955,20 @@ def build_weekly_forecast(
         *lunar,
         *delta_section,
         "",
-        "✅ Как прожить неделю",
-        *plan,
-        "",
         HASHTAGS,
     ]
-    text = "\n".join(lines).strip()
-    for phrase in FORBIDDEN_PHRASES:
-        text = re.sub(re.escape(phrase), "", text, flags=re.I)
-    return re.sub(r"\n{3,}", "\n\n", text)
+    def render(parts):
+        text = "\n".join(parts).strip()
+        for phrase in FORBIDDEN_PHRASES:
+            text = re.sub(re.escape(phrase), "", text, flags=re.I)
+        return re.sub(r"\n{3,}", "\n\n", text)
+
+    if day_lines:
+        at = lines.index("🧲 Космопогода сейчас") - 1
+        expanded = render(lines[:at] + ["", *day_lines] + lines[at:])
+        if len(expanded.encode("utf-16-le")) // 2 <= 4096:
+            return expanded
+    return render(lines)
 
 
 PREPARED_SCHEMA = "kld-weekly-payload-v1"
