@@ -16,6 +16,7 @@ import zipfile
 
 SCHEMA_VERSION = 1
 WIND_EVIDENCE_CONTRACT = "kld-weekly-aligned-ms-v1"
+TEMPERATURE_EVIDENCE_CONTRACT = "kld-weekly-aligned-celsius-pairs-v1"
 WINDY_DAY_GUST_MS = 10.0
 
 
@@ -27,6 +28,32 @@ def nonnegative_wind_ms(value: object) -> float | None:
     except OverflowError:
         return None
     return numeric if math.isfinite(numeric) and numeric >= 0 else None
+
+
+def temperature_c(value: object) -> float | None:
+    if type(value) not in (int, float):
+        return None
+    try:
+        numeric = float(value)
+    except OverflowError:
+        return None
+    return numeric if math.isfinite(numeric) and numeric >= -273.15 else None
+
+
+def _validated_temperature_delta_input(snapshot):
+    if snapshot.get("temperature_evidence_contract") != TEMPERATURE_EVIDENCE_CONTRACT:
+        return None
+    values = [temperature_c(snapshot.get(key)) for key in (
+        "weekly_min_c", "mean_daily_low_c", "thermal_midpoint_c",
+        "mean_daily_high_c", "weekly_max_c")]
+    if any(value is None for value in values):
+        return None
+    low, mean_low, midpoint, mean_high, high = values
+    if not low <= mean_low <= midpoint <= mean_high <= high:
+        return None
+    if not math.isclose(midpoint, mean_low / 2 + mean_high / 2, rel_tol=1e-12, abs_tol=1e-9):
+        return None
+    return midpoint
 
 
 def _validated_wind_delta_inputs(snapshot):
@@ -57,19 +84,29 @@ def _mean(values: list[float]) -> float | None:
 
 def build_snapshot_candidate(*, region: str, week_start: date, weather_days: list[dict[str, Any]],
     weather_coverage_days: int, weather_coverage_complete: bool, sea_temps: list[float],
-    expected_sea_samples: int, generated_at_utc: str | None = None, wind_evidence_contract: str | None = None) -> dict[str, Any] | None:
+    expected_sea_samples: int, generated_at_utc: str | None = None, wind_evidence_contract: str | None = None,
+    temperature_evidence_contract: str | None = None) -> dict[str, Any] | None:
     expected_dates=[(week_start+timedelta(days=i)).isoformat() for i in range(7)]
     returned=[str(item.get("date") or "")[:10] for item in weather_days if isinstance(item,dict)]
     if not weather_coverage_complete or weather_coverage_days!=7 or returned!=expected_dates: return None
-    highs=[float(x["tmax"]) for x in weather_days if _is_number(x.get("tmax"))]
-    lows=[float(x["tmin"]) for x in weather_days if _is_number(x.get("tmin"))]
+    pairs = [(temperature_c(row.get("tmax")), temperature_c(row.get("tmin"))) for row in weather_days]
+    thermal_complete = (temperature_evidence_contract == TEMPERATURE_EVIDENCE_CONTRACT
+        and [row.get("date") for row in weather_days] == expected_dates
+        and len(pairs) == 7
+        and all(hi is not None and lo is not None and hi >= lo for hi, lo in pairs))
+    highs = [hi for hi, _ in pairs] if thermal_complete else []
+    lows = [lo for _, lo in pairs] if thermal_complete else []
     winds = [nonnegative_wind_ms(row.get("wind")) for row in weather_days]
     gusts = [nonnegative_wind_ms(row.get("gust")) for row in weather_days]
     wind_complete = all(value is not None for value in winds)
     gust_complete = all(value is not None for value in gusts)
     rain=[x.get("rainy") for x in weather_days]
     precip=[float(x["precip_sum"]) for x in weather_days if _is_number(x.get("precip_sum"))]
-    mean_low=_mean(lows) if len(lows)==7 else None; mean_high=_mean(highs) if len(highs)==7 else None
+    mean_low = temperature_c(sum(value / 7 for value in lows)) if thermal_complete else None
+    mean_high = temperature_c(sum(value / 7 for value in highs)) if thermal_complete else None
+    thermal_complete = thermal_complete and mean_low is not None and mean_high is not None
+    if not thermal_complete:
+        highs, lows, mean_low, mean_high = [], [], None, None
     sea=[float(v) for v in sea_temps if _is_number(v)]; sea_complete=expected_sea_samples>0 and len(sea)==expected_sea_samples
     return {
         "schema_version":SCHEMA_VERSION,"region":region,"week_start":week_start.isoformat(),"week_end":(week_start+timedelta(days=6)).isoformat(),
@@ -77,7 +114,8 @@ def build_snapshot_candidate(*, region: str, week_start: date, weather_days: lis
         "production_authority":False,"weather_coverage_days":7,"weather_coverage_complete":True,
         "weekly_min_c":min(lows) if len(lows)==7 else None,"weekly_max_c":max(highs) if len(highs)==7 else None,
         "mean_daily_low_c":mean_low,"mean_daily_high_c":mean_high,
-        "thermal_midpoint_c":(mean_low+mean_high)/2 if mean_low is not None and mean_high is not None else None,
+        "thermal_midpoint_c":mean_low / 2 + mean_high / 2 if thermal_complete else None,
+        **({"temperature_evidence_contract": TEMPERATURE_EVIDENCE_CONTRACT} if thermal_complete else {}),
         "rainy_day_count":sum(1 for flag in rain if flag is True) if all(isinstance(flag,bool) for flag in rain) else None,
         "precipitation_sum_mm":sum(precip) if len(precip)==7 else None,
         "windy_day_count":sum(1 for v in gusts if v>=WINDY_DAY_GUST_MS) if gust_complete else None,
@@ -132,8 +170,8 @@ def derive_delta(current: dict[str, Any] | None, previous: dict[str, Any] | None
     start=_parse_date(current.get("week_start"))
     if start is None or not validate_snapshot(previous,region=region,expected_week_start=(start-timedelta(days=7)).isoformat(),require_authority=True): return {}
     out={}
-    ct,pt=current.get("thermal_midpoint_c"),previous.get("thermal_midpoint_c")
-    if _is_number(ct) and _is_number(pt):
+    ct,pt=_validated_temperature_delta_input(current),_validated_temperature_delta_input(previous)
+    if ct is not None and pt is not None:
         d=float(ct)-float(pt)
         if d>=2: out["temperature"]={"direction":"warmer","delta":d,"score":abs(d)/2}
         elif d<=-2: out["temperature"]={"direction":"colder","delta":d,"score":abs(d)/2}
