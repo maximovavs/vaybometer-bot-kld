@@ -2688,6 +2688,8 @@ def main() -> None:
         test()
         print(f"PASS: {test.__name__}")
     print(f"OK: {len(TESTS)} KLD image-first offline checks passed")
+    import runpy
+    runpy.run_path(str(ROOT / "tools" / "test_kld_curated_weather_truth_r1.py"), run_name="kld_curated_weather_truth_r1")["run_suite"]()
 
 
 if __name__ == "__main__":

@@ -96,6 +96,47 @@ def _month(metadata: Mapping[str, Any]) -> int | None:
     match = re.search(r"\b(\d{2})\.(\d{2})\.(\d{4})\b", str(metadata.get("date") or ""))
     return int(match.group(2)) if match else None
 
+def _recover_curated_weather_main(source_text: str) -> str:
+    """Recover a qualified main-city state only after an all-unknown coastal selection.
+
+    This is deliberately local to the curated selector: the AI scene classifier
+    keeps its coastal priority. Require the exact structured weather field of
+    the Kaliningrad forecast, not an editorial sentence or a marine measurement.
+    Conflicting classified inland rows or incomplete main-city data abstain.
+    """
+    if "🌊" not in source_text or "погодные данные неполные" in source_text.casefold():
+        return "unknown"
+    from format_v2 import _weather_only_lines
+    from visual_context_kld import _city_weather_lines, _weather_category_for_line
+
+    rows = _city_weather_lines("\n".join(_weather_only_lines(source_text.splitlines())))
+    coastal = [row for row in rows if "🌊" in row]
+    if not coastal or any(_weather_category_for_line(row) != "unknown" for row in coastal):
+        return "unknown"
+    inland = [row for row in rows if "🌊" not in row]
+    primary = [row for row in inland if re.match(
+        r"^(?:Погода:\s*)?(?:🏙️?\s*)?Калининград\s*[:—–-]", row, re.I
+    )]
+    if len(primary) != 1:
+        return "unknown"
+    match = re.fullmatch(
+        r"(?:Погода:\s*)?(?:🏙️?\s*)?Калининград\s*[:—–-]\s*"
+        r"(?:дн/ночь\s+)?-?\d+(?:[.,]\d+)?\s*/\s*-?\d+(?:[.,]\d+)?\s*°\s*C?\s*•\s*"
+        r"([^•]+)(?:\s*•.*)?", primary[0], re.I,
+    )
+    if not match:
+        return "unknown"
+    condition = match.group(1).strip().casefold()
+    if re.fullmatch(r"(?:☁️?|🌥️?)?\s*(?:облачно|пасмурно)", condition):
+        state = "cloudy"
+    else:
+        # Do not replace missing coastal weather with a fair-weather scene.
+        return "unknown"
+    if any(_weather_category_for_line(row) not in ("unknown", state) for row in inland):
+        return "unknown"
+    return state
+
+
 def scenario_for_metadata(
     metadata: Mapping[str, Any],
     *,
@@ -157,11 +198,22 @@ def scenario_for_metadata(
     if weather.get("strong_wind") or weather.get("severe_weather"):
         return "windy_autumn" if month in {9, 10, 11} else "strong_wind"
 
+    # Confirmed hazards, precipitation and visibility evidence above retain
+    # priority. A date, temperature or generic editorial wording alone cannot
+    # qualify a background that depicts a particular sky/weather state.
+    weather_main = weather.get("weather_main")
+    if weather_main == "unknown":
+        weather_main = _recover_curated_weather_main(source_text)
+    if weather_main not in ("clear", "partly_cloudy", "cloudy"):
+        raise RuntimeError("KLD curated background unavailable: weather state not qualified")
+    if display != "none" or weather.get("actual_precipitation") or weather.get("dust_haze"):
+        raise RuntimeError("KLD curated background unavailable: no compatible scenario")
+
     below_zero = any(
         isinstance(value, (int, float)) and float(value) <= 0.0
         for value in (temp_max, temp_min)
     )
-    cloudy = bool(re.search(r"(?:облач|пасм|☁|🌥)", str(source_text), re.I))
+    cloudy = weather_main == "cloudy"
     period = str(metadata.get("visual_period") or "").strip().lower()
     if period == "night":
         return "night"
@@ -193,7 +245,9 @@ def scenario_for_metadata(
         )
     ):
         return "winter_clear"
-    return "clear"
+    if weather_main == "clear":
+        return "clear"
+    raise RuntimeError("KLD curated background unavailable: no compatible scenario")
 
 def ordered_asset_candidates(
     metadata: Mapping[str, Any],
@@ -203,7 +257,9 @@ def ordered_asset_candidates(
 ) -> tuple[str, tuple[str, ...], tuple[str, ...]]:
     """Return the deterministic first asset followed by each remaining pool asset once."""
     scenario = scenario_for_metadata(metadata, post_type=post_type, source_text=source_text)
-    pool = _SCENARIO_POOLS[scenario]
+    pool = _SCENARIO_POOLS.get(scenario, ())
+    if not pool:
+        raise RuntimeError(f"KLD curated background unavailable: empty pool for {scenario!r}")
     missing = [asset_id for asset_id in pool if asset_id not in _ASSET_ORDER]
     if missing:
         raise RuntimeError(f"KLD curated manifest missing assets: {missing}")
