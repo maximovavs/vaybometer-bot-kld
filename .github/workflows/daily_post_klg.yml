@@ -82,6 +82,8 @@ env:
   KLD_IMG_ENABLED: ${{ github.event.inputs.kld_image_enabled == 'true' && '1' || '0' }}
   KLD_MORNING_IMG_ENABLED: ${{ github.event.inputs.kld_morning_image_enabled == 'true' && '1' || '0' }}
   PUBLISH_TO_PROD: ${{ github.event.inputs.publish_to_prod || 'false' }}
+  # Separate opt-in; absent/unset variable keeps the scheduled baseline unchanged.
+  KLD_E2W_PRODUCTION_ENABLED: ${{ vars.KLD_E2W_PRODUCTION_ENABLED == '1' && '1' || '0' }}
   FORMAT_V2_MORNING_SPACING: "1"
   MORNING_FEELS_LIKE: "1"
   MORNING_BEST_WINDOW: "1"
@@ -318,6 +320,8 @@ jobs:
                   ]
                   if wd:
                       preview_args += ["--date", wd]
+                  if cycle is not None and production_delivery and os.getenv("KLD_E2W_PRODUCTION_ENABLED") == "1":
+                      preview_args += ["--event-first-scheduled"]
                   if semantic_enabled:
                       preview_args += ["--semantic-facts-out", "format_v2_semantic_source.json"]
                   preview_cmd = [sys.executable] + preview_args
@@ -621,6 +625,8 @@ jobs:
                   ]
                   if wd:
                       preview_args += ["--date", wd]
+                  if cycle is not None and production_delivery and os.getenv("KLD_E2W_PRODUCTION_ENABLED") == "1":
+                      preview_args += ["--event-first-scheduled"]
                   if semantic_enabled:
                       preview_args += ["--semantic-facts-out", "format_v2_semantic_source.json"]
                   preview_cmd = [sys.executable] + preview_args
