@@ -473,7 +473,7 @@ def kld_evening_heat_gust_polish() -> None:
     assert "🌙 🟡" not in text
     assert "🌕 Почти полная Луна в ♐ — 96% освещённости." in text
     assert "❄️ <b>Холодные города</b>" not in text
-    assert "❄️ <b>Самые прохладные ночи</b>" in text
+    assert "🌡 <b>Наименьшие суточные минимумы</b>" in text
     assert "Неман: 35/17 °C" in text
     assert "💧 1014 гПа" not in text
     assert "давл. 1014 гПа" in text
@@ -1274,7 +1274,7 @@ def kld_evening_score_preserves_moderate_non_heat_contract() -> None:
     assert score == "✨ VayboMeter завтра: 9.1/10 — очень хороший; прохладно."
 
 
-def kld_evening_production_ranks_coolest_nights_by_tmin() -> None:
+def kld_evening_production_ranks_daily_minima_by_tmin() -> None:
     post_common = importlib.import_module("post_common")
     original_day_offset = post_common.DAY_OFFSET
     original_astro_offset = post_common.ASTRO_OFFSET
@@ -1681,7 +1681,7 @@ def main() -> None:
         kld_evening_structural_headings_do_not_create_contrast,
         kld_evening_real_regional_spread_owns_only_scenario_role,
         kld_evening_calm_scenario_does_not_echo_score_reason,
-        kld_evening_production_ranks_coolest_nights_by_tmin,
+        kld_evening_production_ranks_daily_minima_by_tmin,
     )
     for check in checks:
         check()

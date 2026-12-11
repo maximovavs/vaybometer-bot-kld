@@ -41,6 +41,7 @@ from telegram import Bot, constants
 from utils   import compass, get_fact
 from weather import get_sunrise_sunset, get_visibility_weather, get_weather
 from kld_weather_payload import DayPayload, INCOMPLETE, aligned_values, daily_index, number
+from kld_night_minimum import forecast_line as night_forecast_line
 from air     import get_air, get_sst, get_kp, get_solar_wind
 from air     import (
     KP_OBSERVED_3H_URL,
@@ -590,6 +591,7 @@ def _kld_visibility_for_post(
     return context, line
 
 def day_night_stats(lat: float, lon: float, tz: str = "UTC", *, weather_payload=None) -> Dict[str, Optional[float]]:
+    """Legacy keys: daily extrema, NOT sunset-to-sunrise statistics."""
     wm = (get_weather(lat, lon) or {}) if weather_payload is None else weather_payload
     day = _target_payload(wm, pendulum.timezone(tz), 1)
     high, low, _ = day.temperatures()
@@ -1614,6 +1616,7 @@ def build_message_morning_compact(
     fact_text = fact_text.strip()
     fact_line = f"🌾 Доброе утро! {fact_text}" if fact_text else "🌾 Доброе утро!"
 
+    forecast_started = dt.datetime.now(dt.timezone.utc)
     wm_klg = _get_weather_with_retry(
         KLD_LAT,
         KLD_LON,
@@ -1621,6 +1624,8 @@ def build_message_morning_compact(
         validator=lambda wm: _weather_core_for_offset(wm, tz_obj, DAY_OFFSET),
     )
     day = DayPayload(wm_klg, date_local.add(days=DAY_OFFSET).date(), tz_obj.name)
+    night_line = night_forecast_line(wm_klg, day.target, run_started_at=forecast_started,
+                                     as_of=dt.datetime.now(dt.timezone.utc), coordinates=(KLD_LAT, KLD_LON))
     t_day, t_night, wcode = day.temperatures()
     wind_ms, wind_dir_deg, press_val, press_trend = day.header()
     gust = kmh_to_ms(day.peak("gust"))
@@ -1649,6 +1654,8 @@ def build_message_morning_compact(
         wind_txt += f" • порывы — {int(round(gust))}"
     press_txt = f"🔹 {press_val} гПа {press_trend}" if isinstance(press_val, int) else "🔹 н/д"
     kal_line = f"Погода: 🏙️ Калининград — {temp_txt} • {desc} • {wind_txt} • {press_txt}."
+    if tday_i is not None and tnight_i is not None:
+        kal_line += " • макс/мин за сутки."
     if not day.complete():
         kal_line += f" • {INCOMPLETE}."
 
@@ -1765,6 +1772,7 @@ def build_message_morning_compact(
         header,
         fact_line,
         kal_line,
+        *([night_line] if night_line else []),
         "",
         "———",
     ]
@@ -1828,9 +1836,15 @@ def build_message_legacy_evening(
     header = f"<b>🌅 {region_name}: погода на завтра ({date_weather.format('DD.MM.YYYY')})</b>"
     P: List[str] = [header]
 
+    forecast_started = dt.datetime.now(dt.timezone.utc)
     wm_main = get_weather(KLD_LAT, KLD_LON) or {}
 
     day = DayPayload(wm_main, dt.date.fromisoformat(date_weather.to_date_string()), tz_name)
+    # Evening describes the upcoming night *preceding* the forecast date.
+    # Tomorrow's sunset-to-following-sunrise is outside the two-day request.
+    night_line = night_forecast_line(wm_main, day.target - dt.timedelta(days=1),
+                                     run_started_at=forecast_started, as_of=dt.datetime.now(dt.timezone.utc),
+                                     coordinates=(KLD_LAT, KLD_LON))
     stats = day_night_stats(KLD_LAT, KLD_LON, tz=tz_name, weather_payload=wm_main)
     t_day_max = stats.get("t_day_max")
     t_night_min = stats.get("t_night_min")
@@ -1872,10 +1886,14 @@ def build_message_legacy_evening(
 
     press_txt = f" • 🔹 {press_val} гПа {press_trend}" if isinstance(press_val, int) else ""
 
-    kal_line = f"🏙️ Калининград: дн/ночь {temp_txt} • {desc} • {wind_txt}{rh_txt}{press_txt}"
+    kal_line = f"🏙️ Калининград: {temp_txt} • {desc} • {wind_txt}{rh_txt}{press_txt}"
+    if t_day_max is not None and t_night_min is not None:
+        kal_line += " • макс/мин за сутки"
     if not storm.get("coverage_complete", False):
         kal_line += f" • {INCOMPLETE}."
     P.append(kal_line)
+    if night_line:
+        P.append(night_line)
     P.append("———")
 
     if storm.get("warning"):
@@ -1920,7 +1938,7 @@ def build_message_legacy_evening(
                 if DEBUG_WATER:
                     logging.warning("Wave fetch failed for %s: %s", city, e)
 
-            P.append(line)
+            P.append(line + " • макс/мин за сутки")
 
             try:
                 la, lo = sea_lookup[city]
@@ -1946,14 +1964,14 @@ def build_message_legacy_evening(
         for city, (d, n, wcx) in sorted(temps_oth.items(), key=lambda kv: kv[1][0], reverse=True)[:3]:
             descx = code_desc(wcx)
             low = f"{n:.0f}" if n is not None else "н/д"
-            P.append(f"   • {city}: {d:.0f}/{low}{NBSP}°C" + (f" • {descx}" if descx else ""))
+            P.append(f"   • {city}: {d:.0f}/{low}{NBSP}°C" + (f" • {descx}" if descx else "") + " • макс/мин за сутки")
 
         cold = [(city, row) for city, row in temps_oth.items() if row[1] is not None]
         if cold:
             P.append("❄️ <b>Холодные города, °C (топ-3)</b>")
             for city, (d, n, wcx) in sorted(cold, key=lambda kv: kv[1][1])[:3]:
                 descx = code_desc(wcx)
-                P.append(f"   • {city}: {d:.0f}/{n:.0f}{NBSP}°C" + (f" • {descx}" if descx else ""))
+                P.append(f"   • {city}: {d:.0f}/{n:.0f}{NBSP}°C" + (f" • {descx}" if descx else "") + " • макс/мин за сутки")
 
         P.append("———")
 
