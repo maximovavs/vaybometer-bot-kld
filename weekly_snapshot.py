@@ -4,10 +4,12 @@
 from __future__ import annotations
 import argparse
 from datetime import date, datetime, timedelta, timezone
+from fractions import Fraction
 import json
 import math
 import os
 from pathlib import Path
+from statistics import mean
 import subprocess
 import tempfile
 from typing import Any
@@ -51,7 +53,7 @@ def _validated_temperature_delta_input(snapshot):
     low, mean_low, midpoint, mean_high, high = values
     if not low <= mean_low <= midpoint <= mean_high <= high:
         return None
-    if not math.isclose(midpoint, mean_low / 2 + mean_high / 2, rel_tol=1e-12, abs_tol=1e-9):
+    if not math.isclose(midpoint, mean((mean_low, mean_high)), rel_tol=1e-12, abs_tol=1e-9):
         return None
     return midpoint
 
@@ -102,8 +104,10 @@ def build_snapshot_candidate(*, region: str, week_start: date, weather_days: lis
     gust_complete = all(value is not None for value in gusts)
     rain=[x.get("rainy") for x in weather_days]
     precip=[float(x["precip_sum"]) for x in weather_days if _is_number(x.get("precip_sum"))]
-    mean_low = temperature_c(sum(value / 7 for value in lows)) if thermal_complete else None
-    mean_high = temperature_c(sum(value / 7 for value in highs)) if thermal_complete else None
+    # Exact-ratio accumulation avoids version-dependent sum rounding and
+    # overflow from adding seven large finite values before division.
+    mean_low = temperature_c(mean(lows)) if thermal_complete else None
+    mean_high = temperature_c(mean(highs)) if thermal_complete else None
     thermal_complete = thermal_complete and mean_low is not None and mean_high is not None
     if not thermal_complete:
         highs, lows, mean_low, mean_high = [], [], None, None
@@ -114,7 +118,7 @@ def build_snapshot_candidate(*, region: str, week_start: date, weather_days: lis
         "production_authority":False,"weather_coverage_days":7,"weather_coverage_complete":True,
         "weekly_min_c":min(lows) if len(lows)==7 else None,"weekly_max_c":max(highs) if len(highs)==7 else None,
         "mean_daily_low_c":mean_low,"mean_daily_high_c":mean_high,
-        "thermal_midpoint_c":mean_low / 2 + mean_high / 2 if thermal_complete else None,
+        "thermal_midpoint_c":mean((mean_low, mean_high)) if thermal_complete else None,
         **({"temperature_evidence_contract": TEMPERATURE_EVIDENCE_CONTRACT} if thermal_complete else {}),
         "rainy_day_count":sum(1 for flag in rain if flag is True) if all(isinstance(flag,bool) for flag in rain) else None,
         "precipitation_sum_mm":sum(precip) if len(precip)==7 else None,
@@ -172,9 +176,13 @@ def derive_delta(current: dict[str, Any] | None, previous: dict[str, Any] | None
     out={}
     ct,pt=_validated_temperature_delta_input(current),_validated_temperature_delta_input(previous)
     if ct is not None and pt is not None:
-        d=float(ct)-float(pt)
-        if d>=2: out["temperature"]={"direction":"warmer","delta":d,"score":abs(d)/2}
-        elif d<=-2: out["temperature"]={"direction":"colder","delta":d,"score":abs(d)/2}
+        # Compare the stored decimal representations exactly at the existing
+        # inclusive threshold; convert only the published delta to float.
+        exact_delta = Fraction(str(ct)) - Fraction(str(pt))
+        if abs(exact_delta) >= 2:
+            d = float(exact_delta)
+            out["temperature"] = {"direction": "warmer" if exact_delta > 0 else "colder",
+                                  "delta": d, "score": abs(d) / 2}
     cr,pr=current.get("rainy_day_count"),previous.get("rainy_day_count")
     if isinstance(cr,int) and isinstance(pr,int):
         d=cr-pr

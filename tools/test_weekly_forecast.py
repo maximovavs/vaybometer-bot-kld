@@ -815,6 +815,68 @@ def test_weekly_shared_temperature_evidence() -> None:
     assert "temperature" not in snapshot_module.derive_delta(current, legacy, region="kld")
 
 
+def test_weekly_temperature_numerical_stability() -> None:
+    from datetime import timedelta
+    from math import isfinite, nextafter
+    from sys import float_info
+
+    start = date(2026, 7, 6)
+
+    def build(pairs, *, previous=False):
+        week = start - timedelta(days=7) if previous else start
+        rows = _snapshot_days_fixture(rainy_days=2 if previous else 4,
+                                     windy_days=2 if previous else 4)
+        for i, (row, (hi, lo)) in enumerate(zip(rows, pairs)):
+            row.update(date=(week + timedelta(days=i)).isoformat(), tmax=hi, tmin=lo)
+        return snapshot_module.build_snapshot_candidate(
+            region="kld", week_start=week, weather_days=rows,
+            weather_coverage_days=7, weather_coverage_complete=True,
+            sea_temps=[18.0 if previous else 20.0]*len(weekly_module.SEA_POINTS),
+            expected_sea_samples=len(weekly_module.SEA_POINTS),
+            wind_evidence_contract=snapshot_module.WIND_EVIDENCE_CONTRACT,
+            temperature_evidence_contract=snapshot_module.TEMPERATURE_EVIDENCE_CONTRACT)
+
+    tiny = nextafter(0.0, 1.0)
+    for hi, lo, midpoint in ((20.0, 12.0, 16.0), (0.3, 0.1, 0.2),
+                             (-1.5, -12.5, -7.0), (float_info.max, float_info.max, float_info.max),
+                             (tiny, tiny, tiny)):
+        candidate = build([(hi, lo)] * 7)
+        assert candidate["temperature_evidence_contract"] == snapshot_module.TEMPERATURE_EVIDENCE_CONTRACT
+        assert candidate["mean_daily_low_c"] == lo and candidate["mean_daily_high_c"] == hi, candidate
+        assert candidate["thermal_midpoint_c"] == midpoint, candidate
+        assert snapshot_module._validated_temperature_delta_input(candidate) == midpoint
+
+    varied = build([(10.0 + i / 2, -3.0 + i / 2) for i in range(7)])
+    assert varied["mean_daily_low_c"] == -1.5 and varied["mean_daily_high_c"] == 11.5
+    assert varied["thermal_midpoint_c"] == 5.0
+    huge = build([(float_info.max, 0.0)] * 7)
+    assert isfinite(huge["thermal_midpoint_c"])
+    assert snapshot_module._validated_temperature_delta_input(huge) == float_info.max / 2
+
+    # Decimal threshold, exact boundary and one representable step below it.
+    for now, then, expected in (
+        (2.0, 0.0, "warmer"), (-2.0, 0.0, "colder"),
+        (2.3, 0.3, "warmer"), (0.3, 2.3, "colder"),
+        (-0.5, -2.5, "warmer"), (-2.5, -0.5, "colder"),
+        (nextafter(2.0, 0.0), 0.0, None), (nextafter(-2.0, 0.0), 0.0, None),
+        (1.5, -nextafter(0.5, 0.0), None), (-1.5, nextafter(0.5, 0.0), None),
+    ):
+        cur, prev = build([(now, now)] * 7), _auth(build([(then, then)] * 7, previous=True))
+        delta = snapshot_module.derive_delta(cur, prev, region="kld")
+        assert delta.get("temperature", {}).get("direction") == expected, (now, then, delta)
+        if expected is not None:
+            assert abs(delta["temperature"]["delta"]) == 2.0
+        assert set(delta) - {"temperature"} == {"rain", "wind", "sea"}, delta
+
+    prev = _auth(build([(12.0, 8.0)] * 7, previous=True))
+    for raw in (None, float("inf"), float("nan"), 10**400, True, "20", -274.0, 0.0):
+        current = build([(20.0, 12.0)] * 6 + [(raw, 12.0)])
+        assert "temperature_evidence_contract" not in current
+        assert all(current[key] is None for key in ("weekly_min_c", "weekly_max_c",
+            "mean_daily_low_c", "mean_daily_high_c", "thermal_midpoint_c")), current
+        assert set(snapshot_module.derive_delta(current, prev, region="kld")) == {"rain", "wind", "sea"}
+
+
 def main() -> None:
     checks = (
         test_weekly_snapshot_serialization_and_validation,
@@ -834,6 +896,7 @@ def main() -> None:
         test_weekly_forecast_structure_without_optional_config,
         test_weekly_e4_dated_editorial_projection,
         test_weekly_shared_temperature_evidence,
+        test_weekly_temperature_numerical_stability,
         test_weekly_forecast_includes_curated_astro_events,
         test_weekly_cover_is_high_contrast_factual_projection,
         test_weekly_send_orders_text_before_cover_without_network,
