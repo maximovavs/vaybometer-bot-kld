@@ -4,6 +4,9 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime, timedelta
+
+from kld_night_minimum import LINE_PREFIX as NIGHT_MINIMUM_PREFIX
 
 from editorial_voice import (
     build_evening_human_line,
@@ -713,8 +716,8 @@ def _morning_region_context_from_pairs(values: object) -> str:
             return ""
         cold_cities = _region_tie_label(pairs, float(cold_low), 2)
         return (
-            "🌡 По области: дневные температуры почти одинаковые; "
-            f"холоднее всего ночью — {cold_cities} {_format_region_temperature(float(cold_low))}°."
+            "🌡 По области: суточные максимумы почти одинаковые; "
+            f"наименьший суточный минимум — {cold_cities} {_format_region_temperature(float(cold_low))}°."
         )
 
     warm_cities = _region_tie_label(pairs, warm_high, 1)
@@ -724,10 +727,10 @@ def _morning_region_context_from_pairs(values: object) -> str:
         f"прохладнее — {cool_cities} {_format_region_temperature(cool_high)}°"
     )
     if cold_low is None:
-        return f"🌡 По области: {day_part}."
+        return f"🌡 По области: по суточным максимумам {day_part}."
     cold_cities = _region_tie_label(pairs, float(cold_low), 2)
     return (
-        f"🌡 По области: днём {day_part}; ночью холоднее всего — "
+        f"🌡 По области: по суточным максимумам {day_part}; наименьший суточный минимум — "
         f"{cold_cities} {_format_region_temperature(float(cold_low))}°."
     )
 
@@ -1164,7 +1167,7 @@ def _limit_warm_cold(lines: list[str], per_group: int = 3) -> list[str]:
             continue
         if "Тёплые города" in s or "Холодные города" in s:
             if "Холодные города" in s:
-                s = "❄️ <b>Самые прохладные ночи</b>"
+                s = "🌡 <b>Наименьшие суточные минимумы</b>"
             out.append(s)
             item_count = 0
             in_group = True
@@ -1194,6 +1197,27 @@ def _morning_pick(lines: list[str], prefixes: tuple[str, ...]) -> list[str]:
 def _first_morning_pick(lines: list[str], prefixes: tuple[str, ...]) -> str:
     picked = _morning_pick(lines, prefixes)
     return picked[0] if picked else ""
+
+
+def _night_minimum_row(lines: list[str], title_date: str, *, morning: bool) -> str:
+    rows = _morning_pick(lines, (NIGHT_MINIMUM_PREFIX,))
+    if len(rows) != 1:
+        return ""
+    match = re.fullmatch(
+        re.escape(NIGHT_MINIMUM_PREFIX)
+        + r"(\d{2}\.\d{2}\.\d{4})–(\d{2}\.\d{2}\.\d{4}): "
+          r"-?\d+(?:\.\d+)? °C \(воздух, по часовому прогнозу\)", rows[0],
+    )
+    if match is None:
+        return ""
+    try:
+        start, end = (datetime.strptime(value, "%d.%m.%Y").date() for value in match.groups())
+        target = datetime.strptime(title_date, "%d.%m.%Y").date()
+        if end != start + timedelta(days=1) or target != (start if morning else end):
+            return ""
+    except (ValueError, OverflowError):
+        return ""
+    return rows[0]
 
 
 def _clean_uv_line(line: str) -> str:
@@ -1661,7 +1685,7 @@ def _morning_region_context_line(lines: list[str], flags: dict[str, bool]) -> st
         stripped = line.strip()
         if stripped.startswith("🌡 По области:") and any(
             marker in stripped
-            for marker in ("днём теплее всего", "дневные температуры почти одинаковые", "теплее всего —")
+            for marker in ("суточные максимумы почти одинаковые", "теплее всего —")
         ):
             return stripped
     return _morning_region_context_from_pairs(_city_temperature_pairs(lines))
@@ -1753,6 +1777,7 @@ def build_morning_format_v2(region_name: str, safe_legacy_text: str) -> str:
     title_date = f" ({date_s})" if date_s else ""
 
     weather = _city_line(weather_lines, "Калининград")
+    night = _night_minimum_row(weather_lines, date_s, morning=True)
     warning = _first_line_contains(weather_lines, "Шторм") or _first_line_contains(weather_lines, "шторм")
     score = _first_morning_pick(weather_lines, ("✨ VayboMeter", "✨"))
     scenario = _first_morning_pick(weather_lines, ("🧭",))
@@ -1790,6 +1815,8 @@ def build_morning_format_v2(region_name: str, safe_legacy_text: str) -> str:
             or _has_actual_precipitation(weather)
         ):
             out.append(_clean_morning_weather_line(weather))
+        if night:
+            out.append(night)
         out.extend(_missing_core_warnings(lines, weather_lines))
         if uv_line:
             out.append(uv_line)
@@ -1818,6 +1845,8 @@ def build_morning_format_v2(region_name: str, safe_legacy_text: str) -> str:
         out.append(region_context)
     if weather:
         out.append(_clean_morning_weather_line(weather))
+    if night:
+        out.append(night)
     out.append(_morning_feels_line(feels, flags))
     best_line = _morning_best_window_line(best_window, flags)
     if best_line:
@@ -1869,6 +1898,7 @@ def build_evening_format_v2(region_name: str, safe_legacy_text: str) -> str:
     title_date = f" ({date_s})" if date_s else ""
 
     kal = _city_line(weather_lines, "Калининград")
+    night = _night_minimum_row(weather_lines, date_s, morning=False)
     storm = _first_line_contains(weather_lines, "Шторм") or _first_line_contains(weather_lines, "шторм")
     reasons = _kld_evening_warning_reasons(safe_legacy_text)
     if reasons:
@@ -1919,6 +1949,9 @@ def build_evening_format_v2(region_name: str, safe_legacy_text: str) -> str:
 
     if kal:
         out.append(_clean_morning_weather_line(kal))
+    if night:
+        out.append(night)
+    if kal or night:
         out.append("")
 
     if sea:

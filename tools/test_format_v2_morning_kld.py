@@ -367,7 +367,7 @@ def kld_morning_hot_day_uses_cyprus_style_skeleton() -> None:
     window_lines = [line for line in lines if line.startswith("🕘 Лучшее окно")]
     assert vaybo_lines == ["✨ VayboMeter: 7.2/10 — с оговорками; жара и высокий УФ."]
     assert "7.2/10" in vaybo_lines[0]
-    assert "🌡 По области: днём теплее всего — Гвардейск 39°, прохладнее — Балтийск 31°; ночью холоднее всего — Неман 17°." in lines
+    assert "🌡 По области: по суточным максимумам теплее всего — Гвардейск 39°, прохладнее — Балтийск 31°; наименьший суточный минимум — Неман 17°." in lines
     assert text.count("💬 По-человечески:") == 1
     assert "🌡 По области: жарко; у Балтики обычно свежее" not in text
     assert window_lines == []
@@ -395,7 +395,7 @@ def kld_morning_hot_day_uses_cyprus_style_skeleton() -> None:
     weather_i = next(i for i, line in enumerate(lines) if line.startswith("🏙 Калининград"))
     feels_i = lines.index("🌡 Ощущается: жарко; на солнце высокая нагрузка.")
     nuance_i = lines.index("⚠️ Главный нюанс: у воды порывы ощущаются сильнее, чем в городе.")
-    context_i = lines.index("🌡 По области: днём теплее всего — Гвардейск 39°, прохладнее — Балтийск 31°; ночью холоднее всего — Неман 17°.")
+    context_i = lines.index("🌡 По области: по суточным максимумам теплее всего — Гвардейск 39°, прохладнее — Балтийск 31°; наименьший суточный минимум — Неман 17°.")
     voice_i = next(i for i, line in enumerate(lines) if line.startswith("💬 По-человечески:"))
     assert voice_i < context_i < weather_i < feels_i < nuance_i < uv_i < air_i < kp_i < baltic_i < fx_i < astro_i
     assert lines[fx_i + 1] == ""
@@ -412,7 +412,7 @@ def kld_morning_mild_uv_avoids_heat_wording_and_keeps_details() -> None:
     assert "короткие выходы" not in text
     assert "✨ VayboMeter: 8.3/10 — с оговорками; высокий УФ." in text
     assert "✅ План: SPF, очки/кепка и короткие паузы в тени." in text
-    assert "🌡 По области: днём теплее всего — Гвардейск 23°, прохладнее — Балтийск 19°; ночью холоднее всего — Неман 12°." in text
+    assert "🌡 По области: по суточным максимумам теплее всего — Гвардейск 23°, прохладнее — Балтийск 19°; наименьший суточный минимум — Неман 12°." in text
     assert "🌊 Балтика: вода 20°C; волна 0.2 м; у воды свежее, ветер ощущается заметнее." in text
     assert "✅ Общий фон: благоприятный, без перегруза." in text
     assert "💚 В плюсе: прогулки, восстановление." in text
@@ -558,7 +558,7 @@ def kld_morning_real_safe_pipeline_uses_raw_context() -> None:
     assert lines[-1] == "#Калининград #погода #здоровье #сегодня #море"
     assert any(line.startswith("✨ VayboMeter:") and "/10 — с оговорками; жара и высокий УФ." in line for line in lines)
     assert "✨ VayboMeter: с оговорками; жара и высокий УФ." not in text
-    assert "🌡 По области: днём теплее всего — Гвардейск 39°, прохладнее — Балтийск 31°; ночью холоднее всего — Неман 17°." in text
+    assert "🌡 По области: по суточным максимумам теплее всего — Гвардейск 39°, прохладнее — Балтийск 31°; наименьший суточный минимум — Неман 17°." in text
     assert "🌡 По области: жарко; у Балтики обычно свежее" not in text
     assert text.count("🧪") == 0
     assert "Радиационный фон: высокий" not in text
@@ -605,7 +605,7 @@ def kld_morning_real_safe_pipeline_handles_warm_uv_without_heat_wording() -> Non
     assert "короткие выходы" not in text
     assert "✨ VayboMeter: 7.9/10 — с оговорками; тёплый день и высокий УФ." in text
     assert "✅ План: дела и прогулка утром/вечером; днём — SPF, вода, тень и паузы." in text
-    assert "🌡 По области: днём теплее всего — Калининград, Гвардейск 26°, прохладнее — Светлогорск 20°; ночью холоднее всего — Светлогорск 15°." in text
+    assert "🌡 По области: по суточным максимумам теплее всего — Калининград, Гвардейск 26°, прохладнее — Светлогорск 20°; наименьший суточный минимум — Светлогорск 15°." in text
     assert "По области: тепло; у Балтики свежее и ветренее" not in text
     assert "🌊 Балтика: вода 21–22°C" in text
     assert "у воды свежее, ветер ощущается заметнее" in text
@@ -679,8 +679,8 @@ def kld_morning_region_contrast_uses_all_city_row_variants() -> None:
     text = build_morning_format_v2("Калининградская область", REGIONAL_CONTRAST_FIXTURE)
     lines = text.splitlines()
     expected = (
-        "🌡 По области: днём теплее всего — Черняховск 28°, прохладнее — Янтарный 21°; "
-        "ночью холоднее всего — Черняховск 13°."
+        "🌡 По области: по суточным максимумам теплее всего — Черняховск 28°, прохладнее — Янтарный 21°; "
+        "наименьший суточный минимум — Черняховск 13°."
     )
     assert lines.count(expected) == 1
     assert sum(line.startswith("🌡 По области:") for line in lines) == 1
@@ -725,7 +725,7 @@ def kld_morning_equal_daytime_shows_only_coldest_night() -> None:
         "• Балтийск: 27.0/14.0 °C • облачно\n🌤 Черняховск — 27,0/13,0 °C • ясно\n- Янтарный: 27.0/15.0 °C • облачно",
     )
     text = build_morning_format_v2("Калининградская область", fixture)
-    expected = "🌡 По области: дневные температуры почти одинаковые; холоднее всего ночью — Черняховск 13°."
+    expected = "🌡 По области: суточные максимумы почти одинаковые; наименьший суточный минимум — Черняховск 13°."
     assert expected in text
     assert "теплее всего" not in text
     assert "прохладнее" not in text
@@ -751,8 +751,8 @@ def kld_morning_structured_current_run_temperatures_survive_safe_pipeline() -> N
     text = sanitize_post_text(text).text
     text = _finalize_kld_morning_safe_text(text, raw_msg, legacy_result.text, "morning")
     expected = (
-        "🌡 По области: днём теплее всего — Черняховск 28°, прохладнее — Янтарный 21°; "
-        "ночью холоднее всего — Черняховск 13°."
+        "🌡 По области: по суточным максимумам теплее всего — Черняховск 28°, прохладнее — Янтарный 21°; "
+        "наименьший суточный минимум — Черняховск 13°."
     )
     assert text.count(expected) == 1
     assert text.count("🌡 По области:") == 1
@@ -772,7 +772,7 @@ def kld_morning_structured_daytime_only_uses_short_form() -> None:
     legacy_result = sanitize_post_text(raw_msg)
     v2 = build_format_v2("Калининградская область", "morning", legacy_result.text)
     text = _apply_format_v2_safe_postprocess(v2, raw_msg, legacy_result.text, "morning")
-    assert "🌡 По области: теплее всего — Калининград 27°, прохладнее — Балтийск 24°." in text
+    assert "🌡 По области: по суточным максимумам теплее всего — Калининград 27°, прохладнее — Балтийск 24°." in text
     assert "ночью" not in next(line for line in text.splitlines() if line.startswith("🌡 По области:"))
 
 
@@ -1790,8 +1790,60 @@ def kld_peak_24h_missing_weather_keeps_partial_and_unknown() -> None:
     assert "UNKNOWN" in unknown and "н/д" in unknown
 
 
+def kld_night_minimum_survives_safe_postprocess() -> None:
+    from test_kld_night_minimum_r1 import DAY, NEXT, raw_fixture, annotate, qualified
+    night = qualified(annotate(raw_fixture())).line()
+    for mode, day, builder in (("morning", DAY, build_morning_format_v2),
+                               ("evening", NEXT, build_evening_format_v2)):
+        raw = "\n".join((f"<b>🌅 Калининград ({day:%d.%m.%Y})</b>",
+                         "🏙 Калининград — 6/1 °C • облачно • 💨 3 м/с • макс/мин за сутки",
+                         night, "⚠️ Штормовое: ледяной дождь", "#Калининград"))
+        final = _apply_format_v2_safe_postprocess(builder("Калининград", raw), raw, raw, mode)
+        assert final.splitlines().count(night) == 1, final
+        assert "ледяной дождь" in final, final
+
+
+def kld_night_minimum_uses_existing_forecast_collector() -> None:
+    from unittest.mock import patch
+    from datetime import timedelta
+    import weather
+    from kld_night_minimum import META
+    from test_kld_night_minimum_r1 import DAY, NEXT, RECEIVED, COORDS, raw_fixture, qualified
+
+    class LocalDay:
+        def __init__(self, value):
+            self.value = value
+
+        def to_date_string(self):
+            return self.value.isoformat()
+
+        def add(self, *, days):
+            return LocalDay(self.value + timedelta(days=days))
+
+    for has_timezone in (True, False):
+        raw = raw_fixture()
+        if not has_timezone:
+            raw.pop("timezone")
+        raw[META] = {"source": "untrusted input"}
+        with patch.object(weather, "pendulum", types.SimpleNamespace(today=lambda tz: LocalDay(DAY))), \
+             patch.object(weather, "datetime", types.SimpleNamespace(now=lambda tz: RECEIVED)), \
+             patch.object(weather, "_safe_http_get", return_value=raw) as request:
+            payload = weather._openmeteo(*COORDS)
+        request.assert_called_once()
+        args = request.call_args.kwargs
+        assert (args["start_date"], args["end_date"], args["temperature_unit"], args["timezone"]) == (DAY.isoformat(), NEXT.isoformat(), "celsius", "Europe/Kaliningrad")
+        if has_timezone:
+            assert qualified(payload).temperature_c == -2.0
+        else:
+            assert META not in payload and qualified(payload) is None
+
+
 def main() -> None:
+    from test_kld_night_minimum_r1 import run_suite
+    run_suite()
     checks = (
+        kld_night_minimum_uses_existing_forecast_collector,
+        kld_night_minimum_survives_safe_postprocess,
         kld_morning_has_sunset,
         kld_morning_keeps_safecast,
         kld_morning_shows_complete_private_sensor_only,

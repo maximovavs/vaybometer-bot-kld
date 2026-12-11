@@ -16,7 +16,7 @@ weather.py
 """
 
 from __future__ import annotations
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 import os
 import logging
 from typing import Any, Dict, Optional, Tuple, List
@@ -25,6 +25,7 @@ import pendulum
 
 from utils import _get  # HTTP-обёртка из utils.py
 from kld_weather_payload import KLD_TZ
+from kld_night_minimum import META as NIGHT_FORECAST_META, record_forecast
 
 OWM_KEY = os.getenv("OWM_KEY")            # ключ OpenWeather, может быть None
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
@@ -488,6 +489,7 @@ def _openmeteo(lat: float, lon: float) -> Optional[Dict[str, Any]]:
             "rain,thunderstorm_probability,uv_index,uv_index_clear_sky"
         ),
     )
+    received_at = datetime.now(timezone.utc)
     if not om or "daily" not in om or "hourly" not in om:
         logging.debug("_openmeteo — отсутствуют нужные ключи")
         return None
@@ -516,6 +518,7 @@ def _openmeteo(lat: float, lon: float) -> Optional[Dict[str, Any]]:
             "time":           current.get("time", cw.get("time")),
         }
 
+        source_timezone = om.get("timezone")
         om.setdefault("timezone", KLD_TZ)
         om["current"] = unified_current
         om["strong_wind"] = (isinstance(unified_current.get("windspeed"), (int, float))
@@ -523,7 +526,14 @@ def _openmeteo(lat: float, lon: float) -> Optional[Dict[str, Any]]:
         codes = (om.get("daily") or {}).get("weathercode") or []
         om["fog_alert"] = bool(codes and codes[0] in (45, 48))
 
-        return _ensure_aliases_om_payload(om)
+        result = _ensure_aliases_om_payload(om)
+        result.pop(NIGHT_FORECAST_META, None)
+        # Only the actual forecast response can supply Night Minimum provenance.
+        # Do not let a request-derived timezone default authenticate a response.
+        if source_timezone == KLD_TZ:
+            record_forecast(result, received_at=received_at, start_date=today,
+                            end_date=tomorrow, latitude=lat, longitude=lon)
+        return result
     except Exception as e:
         logging.warning("_openmeteo — ошибка обработки данных: %s", e)
         return None
