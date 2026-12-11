@@ -157,11 +157,20 @@ def scenario_for_metadata(
     if weather.get("strong_wind") or weather.get("severe_weather"):
         return "windy_autumn" if month in {9, 10, 11} else "strong_wind"
 
+    # Confirmed hazards, precipitation and visibility evidence above retain
+    # priority. A date, temperature or generic editorial wording alone cannot
+    # qualify a background that depicts a particular sky/weather state.
+    weather_main = weather.get("weather_main")
+    if weather_main not in ("clear", "partly_cloudy", "cloudy"):
+        raise RuntimeError("KLD curated background unavailable: weather state not qualified")
+    if display != "none" or weather.get("actual_precipitation") or weather.get("dust_haze"):
+        raise RuntimeError("KLD curated background unavailable: no compatible scenario")
+
     below_zero = any(
         isinstance(value, (int, float)) and float(value) <= 0.0
         for value in (temp_max, temp_min)
     )
-    cloudy = bool(re.search(r"(?:облач|пасм|☁|🌥)", str(source_text), re.I))
+    cloudy = weather_main == "cloudy" or bool(re.search(r"(?:облач|пасм|☁|🌥)", str(source_text), re.I))
     period = str(metadata.get("visual_period") or "").strip().lower()
     if period == "night":
         return "night"
@@ -193,7 +202,9 @@ def scenario_for_metadata(
         )
     ):
         return "winter_clear"
-    return "clear"
+    if weather_main == "clear":
+        return "clear"
+    raise RuntimeError("KLD curated background unavailable: no compatible scenario")
 
 def ordered_asset_candidates(
     metadata: Mapping[str, Any],
@@ -203,7 +214,9 @@ def ordered_asset_candidates(
 ) -> tuple[str, tuple[str, ...], tuple[str, ...]]:
     """Return the deterministic first asset followed by each remaining pool asset once."""
     scenario = scenario_for_metadata(metadata, post_type=post_type, source_text=source_text)
-    pool = _SCENARIO_POOLS[scenario]
+    pool = _SCENARIO_POOLS.get(scenario, ())
+    if not pool:
+        raise RuntimeError(f"KLD curated background unavailable: empty pool for {scenario!r}")
     missing = [asset_id for asset_id in pool if asset_id not in _ASSET_ORDER]
     if missing:
         raise RuntimeError(f"KLD curated manifest missing assets: {missing}")
