@@ -561,7 +561,7 @@ def kld_p0b_wmo_warning_without_hourly_alert() -> None:
         with patch.multiple(
             post_common, pendulum=fake_pendulum, DAY_OFFSET=1, ASTRO_OFFSET=1,
             get_sunrise_sunset=lambda *_a, **_k: ("08:40", "16:05"),
-            get_weather=lambda *_a, **_k: {"daily": {"weathercode": [code]}},
+            get_weather=lambda *_a, **_k: {"timezone": "Europe/Kaliningrad", "daily": {"time": ["2026-11-27"], "weathercode": [code]}},
             _daily_index_for_offset=lambda *_a, **_k: 0,
             day_night_stats=lambda *_a, **_k: {"t_day_max": 6.0, "t_night_min": 1.0},
             pick_tomorrow_header_metrics=lambda *_a, **_k: (3.3, 200, 1012, "→"),
@@ -1285,7 +1285,6 @@ def kld_evening_production_ranks_coolest_nights_by_tmin() -> None:
         "day_night_stats",
         "pick_tomorrow_header_metrics",
         "storm_flags_for_tomorrow",
-        "fetch_tomorrow_temps",
         "build_astro_section",
         "get_air",
         "get_schumann_with_fallback",
@@ -1304,15 +1303,36 @@ def kld_evening_production_ranks_coolest_nights_by_tmin() -> None:
     class _FakeTZ:
         name = "Europe/Kaliningrad"
 
+    from datetime import date, timedelta
+
     class _FakeDate:
+        def __init__(self, value=None):
+            self.value = date(2026, 6, 19) if value is None else value
+
         def add(self, *, days: int = 0):
-            return self
+            return _FakeDate(self.value + timedelta(days=days))
+
+        def date(self):
+            return self.value
 
         def format(self, _pattern: str) -> str:
-            return "20.06.2026"
+            return self.value.strftime("%d.%m.%Y")
 
         def to_date_string(self) -> str:
-            return "2026-06-20"
+            return self.value.isoformat()
+
+    def _weather(lat, _lon):
+        if float(lat) not in temps_by_lat:
+            return {}
+        high, low = temps_by_lat[float(lat)]
+        return {
+            "timezone": "Europe/Kaliningrad",
+            "daily_units": {"temperature_2m_max": "°C", "temperature_2m_min": "°C",
+                            "weathercode": "wmo code"},
+            "daily": {"time": ["2026-06-19", "2026-06-20"],
+                      "temperature_2m_max": [high + 10, high],
+                      "temperature_2m_min": [low + 10, low], "weathercode": [3, 3]},
+        }
 
     try:
         post_common.DAY_OFFSET = 1
@@ -1320,13 +1340,13 @@ def kld_evening_production_ranks_coolest_nights_by_tmin() -> None:
         post_common.pendulum = types.SimpleNamespace(
             timezone=lambda _tz: _FakeTZ(),
             today=lambda _tz=None: _FakeDate(),
+            now=lambda _tz=None: _FakeDate(),
         )
         post_common.get_sunrise_sunset = lambda *_args, **_kwargs: ("04:08", "21:33")
-        post_common.get_weather = lambda *_args, **_kwargs: {}
+        post_common.get_weather = _weather
         post_common.day_night_stats = lambda *_args, **_kwargs: {}
         post_common.pick_tomorrow_header_metrics = lambda *_args, **_kwargs: (None, None, None, "→")
         post_common.storm_flags_for_tomorrow = lambda *_args, **_kwargs: {"warning": False}
-        post_common.fetch_tomorrow_temps = lambda lat, _lon, tz=None: temps_by_lat[float(lat)]
         post_common.build_astro_section = lambda *_args, **_kwargs: "📻 <b>Астрособытия</b>"
         post_common.get_air = lambda *_args, **_kwargs: {}
         post_common.get_schumann_with_fallback = lambda: {}

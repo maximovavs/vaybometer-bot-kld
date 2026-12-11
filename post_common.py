@@ -40,6 +40,7 @@ from telegram import Bot, constants
 
 from utils   import compass, get_fact
 from weather import get_sunrise_sunset, get_visibility_weather, get_weather
+from kld_weather_payload import DayPayload, INCOMPLETE, aligned_values, daily_index, number
 from air     import get_air, get_sst, get_kp, get_solar_wind
 from air     import (
     KP_OBSERVED_3H_URL,
@@ -295,9 +296,8 @@ def aqi_risk_ru(aqi: Any) -> str:
 
 def kmh_to_ms(kmh: Optional[float]) -> Optional[float]:
     """Конвертирует км/ч в м/с."""
-    if not isinstance(kmh, (int, float)):
-        return None
-    return float(kmh) / 3.6
+    value = number(kmh, 0)
+    return value / 3.6 if value is not None else None
 
 def _pick(d: Dict[str, Any], *keys, default=None):
     """Универсальный getter для словарей."""
@@ -429,226 +429,33 @@ def _kld_geomag_24h_peak_line(*, clock=None, transport=None) -> str:
         return "🛰 Пик Kp за 24 ч: н/д • полнота UNKNOWN (NOAA недоступен)."
 
 # ────────────────────────── Open-Meteo helpers ──────────────────────────
-def _hourly_times(wm: Dict[str, Any]) -> List[pendulum.DateTime]:
-    hourly = wm.get("hourly") or {}
-    times = hourly.get("time") or hourly.get("time_local") or []
-    out: List[pendulum.DateTime] = []
-    for t in times:
-        try:
-            out.append(pendulum.parse(str(t)))
-        except Exception:
-            pass
-    return out
+def _target_payload(wm: Dict[str, Any], tz: pendulum.Timezone, offset_days: int) -> DayPayload:
+    target = pendulum.now(tz).add(days=offset_days).date()
+    return DayPayload(wm, target, tz.name)
 
-def _daily_times(wm: Dict[str, Any]) -> List[pendulum.Date]:
-    daily = wm.get("daily") or {}
-    times = daily.get("time") or daily.get("time_local") or []
-    out: List[pendulum.Date] = []
-    for t in times:
-        try:
-            out.append(pendulum.parse(str(t)).date())
-        except Exception:
-            pass
-    return out
 
 def _daily_index_for_offset(
-    wm: Dict[str, Any],
-    tz: pendulum.Timezone,
-    offset_days: int,
+    wm: Dict[str, Any], tz: pendulum.Timezone, offset_days: int,
 ) -> Optional[int]:
-    times = _daily_times(wm)
-    if not times:
+    daily = wm.get("daily") or {}
+    if not isinstance(daily, dict) or not (daily.get("time") or daily.get("time_local")):
         return None
     target = pendulum.today(tz).add(days=offset_days).date()
-    try:
-        return times.index(target)
-    except ValueError:
-        tstr = target.to_date_string()
-        for i, d in enumerate(times):
-            try:
-                if getattr(d, "to_date_string", None) and d.to_date_string() == tstr:
-                    return i
-            except Exception:
-                continue
-    return None
+    return daily_index(wm, target, tz.name)
 
-def _nearest_index_for_day(
-    times: List[pendulum.DateTime],
-    date_obj: pendulum.Date,
-    prefer_hour: int,
-    tz: pendulum.Timezone,
-) -> Optional[int]:
-    if not times:
-        return None
-    target = pendulum.datetime(
-        date_obj.year, date_obj.month, date_obj.day, prefer_hour, 0, tz=tz
-    )
-    best_i, best_diff = None, None
-    for i, dt_ in enumerate(times):
-        try:
-            dl = dt_.in_tz(tz)
-        except Exception:
-            dl = dt_
-        if dl.date() != date_obj:
-            continue
-        diff = abs((dl - target).total_seconds())
-        if best_diff is None or diff < best_diff:
-            best_i, best_diff = i, diff
-    return best_i
-
-def _circular_mean_deg(deg_list: List[float]) -> Optional[float]:
-    if not deg_list:
-        return None
-    x = sum(math.cos(math.radians(d)) for d in deg_list)
-    y = sum(math.sin(math.radians(d)) for d in deg_list)
-    if x == 0 and y == 0:
-        return None
-    ang = math.degrees(math.atan2(y, x))
-    return (ang + 360.0) % 360.0
 
 def pick_header_metrics_for_offset(
-    wm: Dict[str, Any], tz: pendulum.Timezone, offset_days: int
+    wm: Dict[str, Any], tz: pendulum.Timezone, offset_days: int,
 ) -> Tuple[Optional[float], Optional[int], Optional[int], str]:
-    hourly = wm.get("hourly") or {}
-    times  = _hourly_times(wm)
-    tgt    = pendulum.now(tz).add(days=offset_days).date()
-    idx_noon = _nearest_index_for_day(times, tgt, 12, tz)
-    idx_morn = _nearest_index_for_day(times, tgt, 6, tz)
+    return _target_payload(wm, tz, offset_days).header()
 
-    spd_kmh = hourly.get("wind_speed_10m") or hourly.get("windspeed_10m") or []
-    dir_deg = hourly.get("wind_direction_10m") or hourly.get("winddirection_10m") or []
-    prs     = hourly.get("surface_pressure") or []
-
-    wind_ms = None
-    wind_dir = None
-    press_val = None
-    trend = "→"
-    try:
-        if idx_noon is not None:
-            if idx_noon < len(spd_kmh):
-                wind_ms = float(spd_kmh[idx_noon]) / 3.6
-            if idx_noon < len(dir_deg):
-                wind_dir = int(round(float(dir_deg[idx_noon])))
-            if idx_noon < len(prs):
-                press_val = int(round(float(prs[idx_noon])))
-            if idx_morn is not None and idx_morn < len(prs) and idx_noon < len(prs):
-                diff = float(prs[idx_noon]) - float(prs[idx_morn])
-                trend = "↑" if diff >= 0.3 else "↓" if diff <= -0.3 else "→"
-    except Exception:
-        pass
-    return wind_ms, wind_dir, press_val, trend
 
 def pick_tomorrow_header_metrics(
-    wm: Dict[str, Any], tz: pendulum.Timezone
+    wm: Dict[str, Any], tz: pendulum.Timezone,
 ) -> Tuple[Optional[float], Optional[int], Optional[int], str]:
-    hourly = wm.get("hourly") or {}
-    times = _hourly_times(wm)
-    tomorrow = pendulum.now(tz).add(days=1).date()
+    # Never substitute today's observation or an unrelated hour for tomorrow noon.
+    return pick_header_metrics_for_offset(wm, tz, 1)
 
-    spd_arr = _pick(
-        hourly,
-        "windspeed_10m",
-        "windspeed",
-        "wind_speed_10m",
-        "wind_speed",
-        default=[],
-    )
-    dir_arr = _pick(
-        hourly,
-        "winddirection_10m",
-        "winddirection",
-        "wind_dir_10m",
-        "wind_dir",
-        default=[],
-    )
-    prs_arr = hourly.get("surface_pressure", []) or hourly.get("pressure", [])
-
-    if times:
-        idx_noon = _nearest_index_for_day(times, tomorrow, prefer_hour=12, tz=tz)
-        idx_morn = _nearest_index_for_day(times, tomorrow, prefer_hour=6, tz=tz)
-    else:
-        idx_noon = idx_morn = None
-
-    wind_ms = None
-    wind_dir = None
-    press_val = None
-    trend = "→"
-
-    if idx_noon is not None:
-        try:
-            spd = float(spd_arr[idx_noon]) if idx_noon < len(spd_arr) else None
-        except Exception:
-            spd = None
-        try:
-            wdir = float(dir_arr[idx_noon]) if idx_noon < len(dir_arr) else None
-        except Exception:
-            wdir = None
-        try:
-            p_noon = float(prs_arr[idx_noon]) if idx_noon < len(prs_arr) else None
-        except Exception:
-            p_noon = None
-        try:
-            p_morn = float(prs_arr[idx_morn]) if (
-                idx_morn is not None and idx_morn < len(prs_arr)
-            ) else None
-        except Exception:
-            p_morn = None
-
-        wind_ms  = kmh_to_ms(spd) if isinstance(spd,  (int, float)) else None
-        wind_dir = int(round(wdir)) if isinstance(wdir, (int, float)) else None
-        press_val = int(round(p_noon)) if isinstance(p_noon, (int, float)) else None
-        if isinstance(p_noon, (int, float)) and isinstance(p_morn, (int, float)):
-            diff = p_noon - p_morn
-            trend = "↑" if diff >= 0.3 else "↓" if diff <= -0.3 else "→"
-
-    if wind_ms is None and times:
-        idxs = [i for i, t in enumerate(times) if t.in_tz(tz).date() == tomorrow]
-        if idxs:
-            try:
-                speeds = [float(spd_arr[i]) for i in idxs if i < len(spd_arr)]
-            except Exception:
-                speeds = []
-            try:
-                dirs = [float(dir_arr[i]) for i in idxs if i < len(dir_arr)]
-            except Exception:
-                dirs = []
-            try:
-                prs = [float(prs_arr[i]) for i in idxs if i < len(prs_arr)]
-            except Exception:
-                prs = []
-            if speeds:
-                wind_ms = kmh_to_ms(sum(speeds) / len(speeds))
-            mean_dir = _circular_mean_deg(dirs)
-            wind_dir = int(round(mean_dir)) if mean_dir is not None else wind_dir
-            if prs:
-                press_val = int(round(sum(prs) / len(prs)))
-
-    if wind_ms is None or wind_dir is None or press_val is None:
-        cur = (wm.get("current") or wm.get("current_weather") or {})
-        if wind_ms is None:
-            spd = _pick(
-                cur,
-                "windspeed_10m",
-                "windspeed",
-                "wind_speed_10m",
-                "wind_speed",
-            )
-            wind_ms = kmh_to_ms(spd) if isinstance(spd, (int, float)) else wind_ms
-        if wind_dir is None:
-            wdir = _pick(
-                cur,
-                "winddirection_10m",
-                "winddirection",
-                "wind_dir_10m",
-                "wind_dir",
-            )
-            if isinstance(wdir, (int, float)):
-                wind_dir = int(round(float(wdir)))
-        if press_val is None:
-            pcur = _pick(cur, "surface_pressure", "pressure")
-            if isinstance(pcur, (int, float)):
-                press_val = int(round(float(pcur)))
-    return wind_ms, wind_dir, press_val, trend
 
 def _fetch_temps_for_offset(
     lat: float, lon: float, tz_name: str, offset_days: int
@@ -658,62 +465,21 @@ def _fetch_temps_for_offset(
 
 
 def _temps_for_offset_from_weather(
-    wm: Dict[str, Any], tz: pendulum.Timezone, offset_days: int
+    wm: Dict[str, Any], tz: pendulum.Timezone, offset_days: int,
 ) -> Tuple[Optional[float], Optional[float], Optional[int]]:
-    daily = wm.get("daily") or {}
-
-    idx = _daily_index_for_offset(wm, tz, offset_days)
-    if idx is None:
-        return None, None, None
-
-    def _num(arr, i):
-        try:
-            v = arr[i]
-            return float(v) if v is not None else None
-        except Exception:
-            return None
-
-    tmax = _num(daily.get("temperature_2m_max", []), idx)
-    tmin = _num(daily.get("temperature_2m_min", []), idx)
-    wc   = None
-    try:
-        arr_wc = daily.get("weathercode") or []
-        if isinstance(arr_wc, list) and idx < len(arr_wc):
-            wc = int(arr_wc[idx]) if arr_wc[idx] is not None else None
-    except Exception:
-        wc = None
-    return tmax, tmin, wc
+    return _target_payload(wm, tz, offset_days).temperatures()
 
 
 def _daily_wind_kmh_for_offset(
-    wm: Dict[str, Any], tz: pendulum.Timezone, offset_days: int, *, gust: bool = False
+    wm: Dict[str, Any], tz: pendulum.Timezone, offset_days: int, *, gust: bool = False,
 ) -> Optional[float]:
-    daily = wm.get("daily") or {}
-    idx = _daily_index_for_offset(wm, tz, offset_days)
-    if idx is None:
-        return None
-    keys = (
-        ("wind_gusts_10m_max", "windgusts_10m_max", "wind_gust_max", "windgust_max")
-        if gust
-        else ("wind_speed_10m_max", "windspeed_10m_max", "wind_speed_max", "windspeed_max")
-    )
-    for key in keys:
-        arr = daily.get(key) or []
-        try:
-            value = arr[idx]
-            if value is not None:
-                return float(value)
-        except Exception:
-            continue
-    return None
+    return _target_payload(wm, tz, offset_days).day("gust" if gust else "wind")
 
 
 def _weather_core_for_offset(wm: Dict[str, Any], tz: pendulum.Timezone, offset_days: int) -> bool:
-    t_day, t_night, _ = _temps_for_offset_from_weather(wm, tz, offset_days)
-    wind_ms, _wind_dir, _press, _trend = pick_header_metrics_for_offset(wm, tz, offset_days)
-    if wind_ms is None:
-        wind_ms = kmh_to_ms(_daily_wind_kmh_for_offset(wm, tz, offset_days))
-    return isinstance(t_day, (int, float)) and isinstance(t_night, (int, float)) and isinstance(wind_ms, (int, float))
+    day = _target_payload(wm, tz, offset_days)
+    high, low, _ = day.temperatures()
+    return high is not None and low is not None and day.hour("wind", 12) is not None
 
 
 def _get_weather_with_retry(
@@ -733,7 +499,8 @@ def _get_weather_with_retry(
         except Exception as exc:
             wm = {}
             logging.warning("%s: weather source failed on attempt %s/%s: %s", source_label, attempt, total, exc)
-        last = wm
+        if wm:
+            last = wm
         if wm and (validator is None or validator(wm)):
             if attempt > 1:
                 logging.info("%s: weather source recovered on attempt %s/%s", source_label, attempt, total)
@@ -755,7 +522,11 @@ def _kld_visibility_for_post(
     semantic_capture: Optional[Dict[str, Any]] = None,
 ) -> tuple[KldVisibilityContext, Optional[str]]:
     payload: Dict[str, Any] = weather_data if isinstance(weather_data, dict) else {}
-    if not visibility_payload_has_morning_window(payload, target_date=target_date, tz=tz_name):
+    needs_visibility = not visibility_payload_has_morning_window(payload, target_date=target_date, tz=tz_name)
+    # The forecast-first provider can cover visibility without an authenticated
+    # R5 capture. An explicit capture request must not depend on that coverage.
+    needs_capture = semantic_capture is not None and "_kld_r5_capture" not in payload
+    if needs_visibility or needs_capture:
         try:
             dedicated = get_visibility_weather(
                 KLD_LAT,
@@ -773,11 +544,13 @@ def _kld_visibility_for_post(
                 # values, which would otherwise invalidate the raw hash.
                 import copy
                 semantic_capture["source"] = copy.deepcopy(dedicated)
-            if post_type.startswith("morn") and not isinstance(dedicated.get("current"), dict):
-                current = payload.get("current")
-                if isinstance(current, dict):
-                    dedicated["current"] = current
-            payload = dedicated
+            # A capture-only request supplies evidence, not replacement weather.
+            if needs_visibility:
+                if post_type.startswith("morn") and not isinstance(dedicated.get("current"), dict):
+                    current = payload.get("current")
+                    if isinstance(current, dict):
+                        dedicated["current"] = current
+                payload = dedicated
 
     if semantic_capture is not None and "_kld_r5_capture" in payload and "source" not in semantic_capture:
         import copy
@@ -816,27 +589,15 @@ def _kld_visibility_for_post(
     )
     return context, line
 
-def day_night_stats(lat: float, lon: float, tz: str = "UTC") -> Dict[str, Optional[float]]:
-    wm = get_weather(lat, lon) or {}
-    daily = wm.get("daily") or {}
-    tz_obj = pendulum.timezone(tz)
+def day_night_stats(lat: float, lon: float, tz: str = "UTC", *, weather_payload=None) -> Dict[str, Optional[float]]:
+    wm = (get_weather(lat, lon) or {}) if weather_payload is None else weather_payload
+    day = _target_payload(wm, pendulum.timezone(tz), 1)
+    high, low, _ = day.temperatures()
+    rh_min, rh_max = day.day("rh_min"), day.day("rh_max")
+    if rh_min is not None and rh_max is not None and rh_min > rh_max:
+        rh_min = rh_max = None
+    return {"t_day_max": high, "t_night_min": low, "rh_min": rh_min, "rh_max": rh_max}
 
-    idx = _daily_index_for_offset(wm, tz_obj, 1)
-    if idx is None:
-        return {}
-
-    def _num(arr, i):
-        try:
-            return float(arr[i]) if i < len(arr) and arr[i] is not None else None
-        except Exception:
-            return None
-
-    return {
-        "t_day_max": _num(daily.get("temperature_2m_max", []), idx),
-        "t_night_min": _num(daily.get("temperature_2m_min", []), idx),
-        "rh_min": _num(daily.get("relative_humidity_2m_min", []), idx),
-        "rh_max": _num(daily.get("relative_humidity_2m_max", []), idx),
-    }
 
 def fetch_tomorrow_temps(
     lat: float, lon: float, tz: str = "UTC"
@@ -845,63 +606,30 @@ def fetch_tomorrow_temps(
     return tmax, tmin
 
 # === шторм-флаги ==================
-def _tomorrow_hourly_indices(wm: Dict[str, Any], tz: pendulum.Timezone) -> List[int]:
-    times = _hourly_times(wm)
-    tom = pendulum.now(tz).add(days=1).date()
-    idxs: List[int] = []
-    for i, dt_ in enumerate(times):
-        try:
-            if dt_.in_tz(tz).date() == tom:
-                idxs.append(i)
-        except Exception:
-            pass
-    return idxs
-
 def storm_flags_for_tomorrow(wm: Dict[str, Any], tz: pendulum.Timezone) -> Dict[str, Any]:
-    hourly = wm.get("hourly") or {}
-    idxs = _tomorrow_hourly_indices(wm, tz)
-    if not idxs:
-        return {"warning": False}
-
-    def _arr(*names, default=None):
-        v = _pick(hourly, *names, default=default)
-        return v if isinstance(v, list) else []
-
-    def _vals(arr):
-        out = []
-        for i in idxs:
-            if i < len(arr):
-                try:
-                    out.append(float(arr[i]))
-                except Exception:
-                    pass
-        return out
-
-    speeds_kmh = _vals(_arr("windspeed_10m", "windspeed", "wind_speed_10m", "wind_speed", default=[]))
-    gusts_kmh  = _vals(_arr("windgusts_10m", "wind_gusts_10m", "wind_gusts", default=[]))
-    rain_mm_h  = _vals(_arr("rain", default=[]))
-    tprob      = _vals(_arr("thunderstorm_probability", default=[]))
-
-    max_speed_ms = kmh_to_ms(max(speeds_kmh)) if speeds_kmh else None
-    max_gust_ms  = kmh_to_ms(max(gusts_kmh))  if gusts_kmh  else None
-    heavy_rain   = (max(rain_mm_h) >= 8.0) if rain_mm_h else False
-    thunder      = (max(tprob) >= 60) if tprob else False
-
+    day = _target_payload(wm, tz, 1)
+    max_speed_ms = kmh_to_ms(day.peak("wind"))
+    max_gust_ms = kmh_to_ms(day.peak("gust"))
+    rain, thunder_prob = day.peak("rain"), day.peak("thunder")
+    heavy_rain = rain is not None and rain >= 8.0
+    thunder = thunder_prob is not None and thunder_prob >= 60
     reasons = []
-    if isinstance(max_speed_ms, (int, float)) and max_speed_ms >= 13:
+    if max_speed_ms is not None and max_speed_ms >= 13:
         reasons.append(f"ветер до {max_speed_ms:.0f} м/с")
-    if isinstance(max_gust_ms, (int, float)) and max_gust_ms >= 17:
+    if max_gust_ms is not None and max_gust_ms >= 17:
         reasons.append(f"порывы до {max_gust_ms:.0f} м/с")
     if heavy_rain:
         reasons.append("сильный дождь")
     if thunder:
         reasons.append("гроза")
-
+    for code in sorted(set(day.samples("code"))):
+        reason = _KLD_EVENING_WMO_HAZARD.get(code)
+        if reason and reason not in reasons and code != day.day("code"):
+            reasons.append(reason)
     return {
-        "max_speed_ms": max_speed_ms,
-        "max_gust_ms": max_gust_ms,
-        "heavy_rain": heavy_rain,
-        "thunder": thunder,
+        "max_speed_ms": max_speed_ms, "max_gust_ms": max_gust_ms,
+        "heavy_rain": heavy_rain, "thunder": thunder,
+        "coverage_complete": day.complete(),
         "warning": bool(reasons),
         "warning_text": "⚠️ <b>Штормовое</b>: " + ", ".join(reasons) if reasons else "",
     }
@@ -1190,36 +918,16 @@ def uvi_advice(uvi: float) -> str:
     return ""
 
 def uvi_for_offset(
-    wm: Dict[str, Any], tz: pendulum.Timezone, offset_days: int
+    wm: Dict[str, Any], tz: pendulum.Timezone, offset_days: int,
 ) -> Dict[str, Optional[float | str]]:
-    daily = wm.get("daily") or {}
-    hourly = wm.get("hourly") or {}
-    date_obj = pendulum.today(tz).add(days=offset_days).date()
-    times = hourly.get("time") or hourly.get("time_local") or []
-    uvi_arr = hourly.get("uv_index") or hourly.get("uv_index_clear_sky") or []
-    uvi_now = None
-    try:
-        if times and uvi_arr:
-            uvi_now = float(uvi_arr[0]) if isinstance(uvi_arr[0], (int, float)) else None
-    except Exception:
-        uvi_now = None
-
-    uvi_max = None
-    try:
-        dts = _daily_times(wm)
-        if dts and date_obj in dts:
-            idx = dts.index(date_obj)
-            uvi_max = float((daily.get("uv_index_max") or [None])[idx])  # type: ignore
-    except Exception:
-        pass
-    if uvi_max is None and times and uvi_arr:
-        vals = []
-        for t, v in zip(times, uvi_arr):
-            if t and str(t).startswith(date_obj.to_date_string()) and isinstance(v, (int, float)):
-                vals.append(float(v))
-        if vals:
-            uvi_max = max(vals)
-    return {"uvi": uvi_now, "uvi_max": uvi_max}
+    day = _target_payload(wm, tz, offset_days)
+    hour = pendulum.now(tz).hour if offset_days == 0 else 12
+    uvi_now = day.hour("uv", hour)
+    candidates = day.samples("uv")
+    daily_uv = day.day("uv")
+    if daily_uv is not None:
+        candidates.append(daily_uv)
+    return {"uvi": uvi_now, "uvi_max": max(candidates, default=None)}
 
 # ────────────────────────── гидрик по SST ──────────────────────────
 def wetsuit_hint_by_sst(sst: Optional[float]) -> Optional[str]:
@@ -1275,65 +983,44 @@ def fx_morning_line(date_local: pendulum.DateTime, tz: pendulum.Timezone) -> Opt
     )
 
 # ────────────────────────── «шторм/итого» ──────────────────────────
-def _day_indices(wm: Dict[str, Any], tz: pendulum.Timezone, offset: int) -> List[int]:
-    times = _hourly_times(wm)
-    date_obj = pendulum.today(tz).add(days=offset).date()
-    idxs = []
-    for i, dt_ in enumerate(times):
-        try:
-            if dt_.in_tz(tz).date() == date_obj:
-                idxs.append(i)
-        except Exception:
-            pass
-    return idxs
+def _morning_code_warnings(day: DayPayload, *, rain_alert: bool, thunder_alert: bool) -> list[str]:
+    codes = set(day.samples("code"))
+    if day.day("code") is not None:
+        codes.add(day.day("code"))
+    return list(dict.fromkeys(_KLD_EVENING_WMO_HAZARD[code] for code in sorted(codes)
+        if code in _KLD_EVENING_WMO_HAZARD
+        and not (code in (65, 82) and rain_alert)
+        and not (code == 95 and thunder_alert)))
 
-def _vals(arr, idxs):
-    out = []
-    for i in idxs:
-        if i < len(arr) and arr[i] is not None:
-            try:
-                out.append(float(arr[i]))
-            except Exception:
-                pass
-    return out
 
 def storm_short_text(wm: Dict[str, Any], tz: pendulum.Timezone) -> str:
-    hourly = wm.get("hourly") or {}
-    idxs = _day_indices(wm, tz, DAY_OFFSET)
-    if not idxs:
-        return "без шторма"
-    gusts = _vals(hourly.get("wind_gusts_10m") or hourly.get("windgusts_10m") or [], idxs)
-    rain  = _vals(hourly.get("rain") or [], idxs)
-    thp   = _vals(hourly.get("thunderstorm_probability") or [], idxs)
-    if (
-        (max(gusts, default=0) / 3.6 >= STORM_GUST_MS)
-        or (max(rain, default=0) >= ALERT_RAIN_MM_H)
-        or (max(thp, default=0) >= ALERT_TSTORM_PROB_PC)
-    ):
+    day = _target_payload(wm, tz, DAY_OFFSET)
+    gust, rain, thunder = kmh_to_ms(day.peak("gust")), day.peak("rain"), day.peak("thunder")
+    if ((gust is not None and gust >= STORM_GUST_MS)
+            or (rain is not None and rain >= ALERT_RAIN_MM_H)
+            or (thunder is not None and thunder >= ALERT_TSTORM_PROB_PC)
+            or _morning_code_warnings(day, rain_alert=False, thunder_alert=False)):
         return "шторм"
-    return "без шторма"
+    return "без шторма" if day.hazard_complete() else INCOMPLETE
+
 
 def storm_alert_line(wm: Dict[str, Any], tz: pendulum.Timezone) -> Optional[str]:
-    hourly = wm.get("hourly") or {}
-    idxs = _day_indices(wm, tz, DAY_OFFSET)
-    if not idxs:
-        return None
-    gust_kmh = _vals(hourly.get("wind_gusts_10m") or hourly.get("windgusts_10m") or [], idxs)
-    rain     = _vals(hourly.get("rain") or [], idxs)
-    thp      = _vals(hourly.get("thunderstorm_probability") or [], idxs)
-    g_max = max(gust_kmh, default=0) / 3.6
-    r_max = max(rain, default=0)
-    t_max = max(thp, default=0)
+    day = _target_payload(wm, tz, DAY_OFFSET)
+    g_max, r_max, t_max = kmh_to_ms(day.peak("gust")), day.peak("rain"), day.peak("thunder")
+    rain_alert = r_max is not None and r_max >= ALERT_RAIN_MM_H
+    thunder_alert = t_max is not None and t_max >= ALERT_TSTORM_PROB_PC
     parts = []
-    if g_max >= ALERT_GUST_MS:
+    if g_max is not None and g_max >= ALERT_GUST_MS:
         parts.append(f"ветер: порывы до {int(round(g_max))} м/с")
-    if r_max >= ALERT_RAIN_MM_H:
+    if rain_alert:
         parts.append(f"дождь до {int(round(r_max))} мм/ч")
-    if t_max >= ALERT_TSTORM_PROB_PC:
+    if thunder_alert:
         parts.append(f"гроза до {int(round(t_max))}%")
-    if parts:
-        return "⚠️ Штормовое предупреждение: " + "; ".join(parts)
-    return None
+    lines = ["⚠️ Штормовое предупреждение: " + "; ".join(parts)] if parts else []
+    codes = _morning_code_warnings(day, rain_alert=rain_alert, thunder_alert=thunder_alert)
+    if codes:
+        lines.append("⚠️ Штормовое: " + ", ".join(codes))
+    return "\n".join(lines) or None
 
 # ────────────────────────── водные активности ──────────────────────────
 def _deg_diff(a: float, b: float) -> float:
@@ -1405,16 +1092,9 @@ def _fetch_wave_for_tomorrow(
             return None, None
         idx = matches[0]
 
-        def value(key: str) -> Optional[float]:
-            arr = hourly.get(key)
-            if not isinstance(arr, list) or idx >= len(arr):
-                return None
-            raw = arr[idx]
-            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-                return None
-            return float(raw) if math.isfinite(raw) and raw >= 0 else None
-
-        return value("wave_height"), value("wave_period")
+        height = aligned_values(j, "hourly", (("wave_height",), "m", 0, None))
+        period = aligned_values(j, "hourly", (("wave_period",), "s", 0, None))
+        return height[idx], period[idx]
     except Exception as e:
         logging.warning("marine fetch failed: %s", e)
         return None, None
@@ -1940,25 +1620,10 @@ def build_message_morning_compact(
         source_label="KLD morning Kaliningrad weather",
         validator=lambda wm: _weather_core_for_offset(wm, tz_obj, DAY_OFFSET),
     )
-    t_day, t_night, wcode = _temps_for_offset_from_weather(wm_klg, tz_obj, DAY_OFFSET)
-    if t_day is None or t_night is None:
-        t_day, t_night, wcode = _fetch_temps_for_offset(KLD_LAT, KLD_LON, tz_obj.name, DAY_OFFSET)
-    wind_ms, wind_dir_deg, press_val, press_trend = pick_header_metrics_for_offset(wm_klg, tz_obj, DAY_OFFSET)
-    if wind_ms is None:
-        wind_ms = kmh_to_ms(_daily_wind_kmh_for_offset(wm_klg, tz_obj, DAY_OFFSET))
-
-    gust = None
-    try:
-        times = _hourly_times(wm_klg)
-        hourly = wm_klg.get("hourly") or {}
-        idx_noon = _nearest_index_for_day(times, date_local.add(days=DAY_OFFSET).date(), 12, tz_obj)
-        arr = hourly.get("wind_gusts_10m") or hourly.get("windgusts_10m") or []
-        if idx_noon is not None and idx_noon < len(arr):
-            gust = float(arr[idx_noon]) / 3.6
-    except Exception:
-        pass
-    if gust is None:
-        gust = kmh_to_ms(_daily_wind_kmh_for_offset(wm_klg, tz_obj, DAY_OFFSET, gust=True))
+    day = DayPayload(wm_klg, date_local.add(days=DAY_OFFSET).date(), tz_obj.name)
+    t_day, t_night, wcode = day.temperatures()
+    wind_ms, wind_dir_deg, press_val, press_trend = day.header()
+    gust = kmh_to_ms(day.peak("gust"))
 
     regional_city_temperatures = []
     if _env_on("FORMAT_V2", False):
@@ -1984,6 +1649,8 @@ def build_message_morning_compact(
         wind_txt += f" • порывы — {int(round(gust))}"
     press_txt = f"🔹 {press_val} гПа {press_trend}" if isinstance(press_val, int) else "🔹 н/д"
     kal_line = f"Погода: 🏙️ Калининград — {temp_txt} • {desc} • {wind_txt} • {press_txt}."
+    if not day.complete():
+        kal_line += f" • {INCOMPLETE}."
 
     # Курсы
     fx_line = fx_morning_line(pendulum.now(tz_obj), tz_obj)
@@ -2089,7 +1756,10 @@ def build_message_morning_compact(
         if (isinstance(kp_val, (int, float)) and kp_val >= 5)
         else ("плохой воздух" if air_risk in ("высокий", "очень высокий") else "здоровый день")
     )
-    today_line = "✅ Сегодня: " + "; ".join(safe_tips(theme)) + "."
+    if not day.complete():
+        today_line = "✅ Сегодня: перед выходом проверьте актуальный прогноз и предупреждения."
+    else:
+        today_line = "✅ Сегодня: " + "; ".join(safe_tips("плохая погода" if storm_line_alert else theme)) + "."
 
     P: List[str] = [
         header,
@@ -2160,20 +1830,14 @@ def build_message_legacy_evening(
 
     wm_main = get_weather(KLD_LAT, KLD_LON) or {}
 
-    stats = day_night_stats(KLD_LAT, KLD_LON, tz=tz_name)
+    day = DayPayload(wm_main, dt.date.fromisoformat(date_weather.to_date_string()), tz_name)
+    stats = day_night_stats(KLD_LAT, KLD_LON, tz=tz_name, weather_payload=wm_main)
     t_day_max = stats.get("t_day_max")
     t_night_min = stats.get("t_night_min")
     rh_min = stats.get("rh_min")
     rh_max = stats.get("rh_max")
 
-    wcode = None
-    try:
-        didx = _daily_index_for_offset(wm_main, tz_obj, 1)
-        wcarr = (wm_main.get("daily") or {}).get("weathercode") or []
-        if isinstance(didx, int) and isinstance(wcarr, list) and didx < len(wcarr):
-            wcode = int(wcarr[didx]) if wcarr[didx] is not None else None
-    except Exception:
-        wcode = None
+    wcode = day.day("code")
 
     code_warning = _KLD_EVENING_WMO_HAZARD.get(wcode)
     if code_warning:
@@ -2209,6 +1873,8 @@ def build_message_legacy_evening(
     press_txt = f" • 🔹 {press_val} гПа {press_trend}" if isinstance(press_val, int) else ""
 
     kal_line = f"🏙️ Калининград: дн/ночь {temp_txt} • {desc} • {wind_txt}{rh_txt}{press_txt}"
+    if not storm.get("coverage_complete", False):
+        kal_line += f" • {INCOMPLETE}."
     P.append(kal_line)
     P.append("———")
 
@@ -2217,27 +1883,17 @@ def build_message_legacy_evening(
         P.append("———")
 
     # Море/города (без изменений в логике сортировки — оставлено как было)
-    temps_sea: Dict[str, Tuple[float, float, int, float | None]] = {}
+    temps_sea: Dict[str, Tuple[float, Optional[float], Optional[int], float | None]] = {}
     sea_lookup: Dict[str, Tuple[float, float]] = {}
 
     for city, (la, lo) in (sea_cities or []):
         sea_lookup[city] = (la, lo)
-        tmax, tmin = fetch_tomorrow_temps(la, lo, tz=tz_name)
+        wmx = get_weather(la, lo) or {}
+        tmax, tmin, wcx = _temps_for_offset_from_weather(wmx, tz_obj, 1)
         if tmax is None:
             continue
-
-        wcx = 0
-        try:
-            wmx = get_weather(la, lo) or {}
-            didx = _daily_index_for_offset(wmx, tz_obj, 1)
-            arr = (wmx.get("daily") or {}).get("weathercode") or []
-            if isinstance(didx, int) and isinstance(arr, list) and didx < len(arr) and arr[didx] is not None:
-                wcx = int(arr[didx])
-        except Exception:
-            wcx = 0
-
         sst_c = get_sst(la, lo)
-        temps_sea[city] = (tmax, tmin or tmax, wcx, sst_c)
+        temps_sea[city] = (tmax, tmin, wcx, sst_c)
 
     if temps_sea:
         P.append(f"🌊 <b>{sea_label}</b>")
@@ -2247,12 +1903,13 @@ def build_message_legacy_evening(
         for i, (city, (d, n, wcx, sst_c)) in enumerate(
             sorted(temps_sea.items(), key=lambda kv: kv[1][0], reverse=True)[:5]
         ):
-            line = f"{medals[i]} {city}: {d:.0f}/{n:.0f}{NBSP}°C"
+            low = f"{n:.0f}" if n is not None else "н/д"
+            line = f"{medals[i]} {city}: {d:.0f}/{low}{NBSP}°C"
             descx = code_desc(wcx)
             if descx:
                 line += f" • {descx}"
-            if sst_c is not None:
-                line += f" • 🌊 {sst_c:.0f}"
+            if number(sst_c) is not None:
+                line += f" • 🌊 вода сейчас (оценка) {sst_c:.0f}°C"
 
             try:
                 la, lo = sea_lookup[city]
@@ -2277,34 +1934,26 @@ def build_message_legacy_evening(
         P.extend(water_notes)
         P.append("———")
 
-    temps_oth: Dict[str, Tuple[float, float, int]] = {}
+    temps_oth: Dict[str, Tuple[float, Optional[float], Optional[int]]] = {}
     for city, (la, lo) in (other_cities or []):
-        tmax, tmin = fetch_tomorrow_temps(la, lo, tz=tz_name)
-        if tmax is None:
-            continue
-
-        wcx = 0
-        try:
-            wmx = get_weather(la, lo) or {}
-            didx = _daily_index_for_offset(wmx, tz_obj, 1)
-            arr = (wmx.get("daily") or {}).get("weathercode") or []
-            if isinstance(didx, int) and isinstance(arr, list) and didx < len(arr) and arr[didx] is not None:
-                wcx = int(arr[didx])
-        except Exception:
-            wcx = 0
-
-        temps_oth[city] = (tmax, tmin or tmax, wcx)
+        wmx = get_weather(la, lo) or {}
+        tmax, tmin, wcx = _temps_for_offset_from_weather(wmx, tz_obj, 1)
+        if tmax is not None:
+            temps_oth[city] = (tmax, tmin, wcx)
 
     if temps_oth:
         P.append("🔥 <b>Тёплые города, °C (топ-3)</b>")
         for city, (d, n, wcx) in sorted(temps_oth.items(), key=lambda kv: kv[1][0], reverse=True)[:3]:
             descx = code_desc(wcx)
-            P.append(f"   • {city}: {d:.0f}/{n:.0f}{NBSP}°C" + (f" • {descx}" if descx else ""))
+            low = f"{n:.0f}" if n is not None else "н/д"
+            P.append(f"   • {city}: {d:.0f}/{low}{NBSP}°C" + (f" • {descx}" if descx else ""))
 
-        P.append("❄️ <b>Холодные города, °C (топ-3)</b>")
-        for city, (d, n, wcx) in sorted(temps_oth.items(), key=lambda kv: kv[1][1])[:3]:
-            descx = code_desc(wcx)
-            P.append(f"   • {city}: {d:.0f}/{n:.0f}{NBSP}°C" + (f" • {descx}" if descx else ""))
+        cold = [(city, row) for city, row in temps_oth.items() if row[1] is not None]
+        if cold:
+            P.append("❄️ <b>Холодные города, °C (топ-3)</b>")
+            for city, (d, n, wcx) in sorted(cold, key=lambda kv: kv[1][1])[:3]:
+                descx = code_desc(wcx)
+                P.append(f"   • {city}: {d:.0f}/{n:.0f}{NBSP}°C" + (f" • {descx}" if descx else ""))
 
         P.append("———")
 
@@ -2363,7 +2012,9 @@ def build_message_legacy_evening(
     else:
         theme = "здоровый день"
 
-    for tip in safe_tips(theme):
+    tips = (safe_tips(theme) if storm.get("coverage_complete", False)
+            else ["Перед выходом проверьте актуальный прогноз и предупреждения."])
+    for tip in tips:
         P.append(tip)
 
     P.append("———")

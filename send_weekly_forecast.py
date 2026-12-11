@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import weather_text
+from kld_weather_payload import number
 from editorial_voice import build_weekly_meaning
 from weekly_cover import render_weekly_cover
 from kld_weekly_cycle import WeeklyCycleError, active_weekly_cycle
@@ -546,12 +547,12 @@ def _weather_line(metrics: dict[str, Any]) -> str:
 
 
 def _sea_line(sea_temps: list[float] | None) -> str:
-    values = [float(x) for x in sea_temps or [] if isinstance(x, (int, float))]
+    values = [v for x in sea_temps or [] if (v := number(x, -273.15)) is not None]
     if values:
         low, high = min(values), max(values)
         if round(low) == round(high):
-            return f"Вода около {_fmt_num(sum(values) / len(values))}°C; у открытой воды ветер ощущается сильнее."
-        return f"Вода {_fmt_num(low)}–{_fmt_num(high)}°C; у открытой воды ветер ощущается сильнее."
+            return f"Вода около {_fmt_num(sum(values) / len(values))}°C (текущая оценка, не прогноз на неделю); у открытой воды ветер ощущается сильнее."
+        return f"Вода {_fmt_num(low)}–{_fmt_num(high)}°C (текущая оценка, не прогноз на неделю); у открытой воды ветер ощущается сильнее."
     return "Данные по воде обновятся ближе к неделе; у моря ориентируйся на фактический ветер."
 
 

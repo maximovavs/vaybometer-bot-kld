@@ -4,8 +4,8 @@
 weather.py
 ~~~~~~~~~~
 
-1) OpenWeather One Call (v3 → v2) — если есть OWM_KEY
-2) Open-Meteo (start_date / end_date = сегодня+завтра)
+1) Open-Meteo (локальные сегодня+завтра, Europe/Kaliningrad)
+2) OpenWeather One Call — только текущие данные, если есть OWM_KEY
 3) Фоллбэк — Open-Mетео «current_weather»
 
 Дополнительно:
@@ -24,6 +24,7 @@ from typing import Any, Dict, Optional, Tuple, List
 import pendulum
 
 from utils import _get  # HTTP-обёртка из utils.py
+from kld_weather_payload import KLD_TZ
 
 OWM_KEY = os.getenv("OWM_KEY")            # ключ OpenWeather, может быть None
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
@@ -214,6 +215,7 @@ def _openmeteo_hourly_daily(
         timezone=tz or "UTC",
         start_date=start_date,
         end_date=end_date,
+        temperature_unit="celsius", wind_speed_unit="kmh", precipitation_unit="mm",
         current_weather="true",
         current=(
             "temperature_2m,relative_humidity_2m,dew_point_2m,weather_code,visibility,"
@@ -224,6 +226,7 @@ def _openmeteo_hourly_daily(
     )
     if not j or "hourly" not in j or "daily" not in j:
         return None
+    j.setdefault("timezone", tz or "UTC")
     return _ensure_aliases_om_payload(j)
 
 
@@ -451,6 +454,7 @@ def _openweather(lat: float, lon: float) -> Optional[Dict[str, Any]]:
             ow["strong_wind"] = (unified_current.get("windspeed") or 0) > 30.0
             ow["fog_alert"] = bool(unified_current.get("weathercode") in (45, 48))
 
+            ow["_kld_current_only"] = True
             return _ensure_aliases_om_payload(ow)
         except Exception as e:
             logging.warning("_openweather — ошибка обработки данных: %s", e)
@@ -460,16 +464,18 @@ def _openweather(lat: float, lon: float) -> Optional[Dict[str, Any]]:
 
 
 def _openmeteo(lat: float, lon: float) -> Optional[Dict[str, Any]]:
-    today = pendulum.today("UTC").to_date_string()
-    tomorrow = pendulum.today("UTC").add(days=1).to_date_string()
+    local_today = pendulum.today(KLD_TZ)
+    today = local_today.to_date_string()
+    tomorrow = local_today.add(days=1).to_date_string()
 
     om = _safe_http_get(
         OPEN_METEO_URL,
         latitude=lat,
         longitude=lon,
-        timezone="UTC",
+        timezone=KLD_TZ,
         start_date=today,
         end_date=tomorrow,
+        temperature_unit="celsius", wind_speed_unit="kmh", precipitation_unit="mm",
         current_weather="true",
         current=(
             "temperature_2m,relative_humidity_2m,dew_point_2m,weather_code,visibility,"
@@ -482,7 +488,7 @@ def _openmeteo(lat: float, lon: float) -> Optional[Dict[str, Any]]:
             "rain,thunderstorm_probability,uv_index,uv_index_clear_sky"
         ),
     )
-    if not om or "current_weather" not in om or "daily" not in om or "hourly" not in om:
+    if not om or "daily" not in om or "hourly" not in om:
         logging.debug("_openmeteo — отсутствуют нужные ключи")
         return None
 
@@ -510,10 +516,12 @@ def _openmeteo(lat: float, lon: float) -> Optional[Dict[str, Any]]:
             "time":           current.get("time", cw.get("time")),
         }
 
+        om.setdefault("timezone", KLD_TZ)
         om["current"] = unified_current
         om["strong_wind"] = (isinstance(unified_current.get("windspeed"), (int, float))
                              and unified_current["windspeed"] > 30.0)
-        om["fog_alert"] = (om.get("daily", {}).get("weathercode", [0])[0] in (45, 48))
+        codes = (om.get("daily") or {}).get("weathercode") or []
+        om["fog_alert"] = bool(codes and codes[0] in (45, 48))
 
         return _ensure_aliases_om_payload(om)
     except Exception as e:
@@ -578,6 +586,8 @@ def _openmeteo_current_only(lat: float, lon: float) -> Optional[Dict[str, Any]]:
         om["strong_wind"] = (isinstance(unified_current.get("windspeed"), (int, float))
                              and unified_current["windspeed"] > 30.0)
         om["fog_alert"] = (unified_current.get("weathercode") in (45, 48))
+        om["_kld_current_only"] = True
+        om.setdefault("timezone", "UTC")
         return _ensure_aliases_om_payload(om)
     except Exception as e:
         logging.warning("_openmeteo_current_only — ошибка формирования данных: %s", e)
@@ -587,11 +597,11 @@ def _openmeteo_current_only(lat: float, lon: float) -> Optional[Dict[str, Any]]:
 def get_weather(lat: float, lon: float) -> Optional[Dict[str, Any]]:
     """
     Возвращает единый словарь прогноза, стараясь:
-      1) _openweather
-      2) _openmeteo
+      1) _openmeteo (forecast)
+      2) _openweather (current only)
       3) _openmeteo_current_only
     """
-    for fn in (_openweather, _openmeteo, _openmeteo_current_only):
+    for fn in (_openmeteo, _openweather, _openmeteo_current_only):
         try:
             data = fn(lat, lon)
         except Exception as e:

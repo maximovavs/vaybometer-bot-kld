@@ -351,6 +351,149 @@ def main():
     print(f"PASS R5-A.3 source Golden Set 30/30 + 4 opt-in/collector/sidecar/legacy checks; no network attempts")
 
 
+
+def forecast_first_capture_compatibility():
+    """Real capture, visibility, and authenticated writer seams; no providers."""
+    import ast
+    import builtins
+    import logging
+    import os
+    from kld_semantic_qa_run_bridge import prepare_run_context, read_run_handoff, select_run_injection
+    from kld_weather_payload import DayPayload
+    from test_kld_weather_payload_r1 import fixture as forecast_fixture
+    from visibility_context import (visibility_payload_has_morning_window,
+        get_kld_visibility_context, build_kld_visibility_line, visibility_diagnostics)
+
+    def load(path, name, env):
+        tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
+        fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
+        exec("from __future__ import annotations\n" + ast.unparse(fn), env)
+        return env[name]
+
+    writer = load("safe_test_post.py", "_write_semantic_facts_sidecar",
+                  {"Path": Path, "json": json, "logging": logging})
+    clock = SimpleNamespace(datetime=_FixedDatetime, timezone=timezone)
+    def collector_import(name, *args, **kwargs):
+        return clock if name == "datetime" else builtins.__import__(name, *args, **kwargs)
+
+    count = 0
+    for mode, target in (("morning", TODAY.isoformat()), ("evening", TARGET)):
+        for complete, enabled, evidence, expected_calls, expected_handoff in (
+            (True, False, "valid", 0, False),
+            (False, False, "valid", 1, False),
+            (True, True, "valid", 1, True),
+            (False, True, "valid", 1, True),
+            (True, True, "missing", 1, False),
+            (False, True, "missing", 1, False),
+            (True, True, "exception", 1, False),
+            (True, True, "bad_hash", 1, False),
+            (False, True, "bad_hash", 1, False),
+            (True, True, "wrong_date", 1, False),
+            (True, True, "wrong_timezone", 1, False),
+            (True, True, "existing", 0, True),
+            (True, True, "existing_bad", 0, False),
+        ):
+            label = (mode, complete, enabled, evidence)
+            target_day = datetime.fromisoformat(target).date()
+            primary = forecast_fixture(target_day) if complete else {"timezone": "Europe/Kaliningrad"}
+            if complete:
+                primary.update(latitude=LAT, longitude=LON, utc_offset_seconds=7200)
+                primary["hourly"]["visibility"] = [8000.0] * 24
+                assert DayPayload(primary, target_day).complete(), label
+                if evidence in {"existing", "existing_bad"}:
+                    stamp(primary, requested=target)
+            else:
+                assert not DayPayload(primary, target_day).complete(), label
+            if evidence == "existing_bad":
+                primary["_kld_r5_capture"]["raw_payload_sha256"] = "0" * 64
+            if not complete:
+                primary["current"] = {"time": target + "T06:00", "visibility": 9000.0}
+            before = deepcopy(primary)
+            raw = response(target)
+            raw.pop("_kld_r5_capture")
+            # Different source values prove a capture-only fetch does not replace
+            # the already usable primary visibility payload or mutate its bytes.
+            raw["hourly"]["visibility"] = [750.0] * 24
+            calls, fetched = [], []
+            def collector(**kw):
+                calls.append(kw)
+                if evidence == "exception":
+                    raise RuntimeError("fixture source unavailable")
+                if evidence == "missing":
+                    return None
+                return deepcopy(raw)
+            real_fetch = load("weather.py", "get_visibility_weather", {
+                "_openmeteo_hourly_daily": collector, "logging": logging,
+                "__builtins__": dict(vars(builtins), __import__=collector_import),
+            })
+            def fetch(*args, **kwargs):
+                assert kwargs.get("capture_semantic_facts", False) is enabled, label
+                result = real_fetch(*args, **kwargs)
+                if evidence in {"bad_hash", "wrong_date", "wrong_timezone"}:
+                    meta = result["_kld_r5_capture"]
+                    if evidence == "bad_hash":
+                        result["hourly"]["visibility"][5] = 100.0
+                    elif evidence == "wrong_date":
+                        meta["requested_target_date"] = "2099-01-01"
+                    else:
+                        meta["requested_timezone"] = "UTC"
+                fetched.append(deepcopy(result))
+                return result
+            helper = load("post_common.py", "_kld_visibility_for_post", {
+                "KLD_LAT": LAT, "KLD_LON": LON, "get_visibility_weather": fetch,
+                "visibility_payload_has_morning_window": visibility_payload_has_morning_window,
+                "get_kld_visibility_context": get_kld_visibility_context,
+                "build_kld_visibility_line": build_kld_visibility_line,
+                "visibility_diagnostics": visibility_diagnostics,
+                "logging": logging, "json": json,
+            })
+            capture = {} if enabled else None
+            ctx, line = helper(primary, {}, post_type=mode, target_date=target,
+                               tz_name="Europe/Kaliningrad", semantic_capture=capture)
+            assert len(calls) == expected_calls, (label, calls)
+            assert all(c["start_date"] == c["end_date"] == target and
+                       c["tz"] == "Europe/Kaliningrad" and c["need_sun"] is False
+                       for c in calls), label
+            assert primary == before, (label, "primary mutated")
+            if complete:
+                expected = get_kld_visibility_context(before, post_type=mode,
+                    target_date=target, tz="Europe/Kaliningrad", air_data={},
+                    location_label="Калининград")
+                assert ctx == expected and line == build_kld_visibility_line(expected, post_type=mode), label
+                assert ctx.morning_min_visibility_m == 8000.0, label
+            elif evidence not in {"missing", "exception"}:
+                assert ctx.morning_min_visibility_m == (100.0 if evidence == "bad_hash" else 750.0), label
+            if enabled:
+                source = capture.get("source")
+                if fetched and fetched[0] and "_kld_r5_capture" in fetched[0]:
+                    assert source == fetched[0], (label, "capture changed by legacy current graft")
+                env = {}
+                prepare_run_context(env)
+                with TemporaryDirectory() as td, patch.dict(os.environ, env):
+                    path = str(Path(td) / "handoff.json")
+                    Path(path).write_text("stale", encoding="utf-8")
+                    ok = writer(path, source, mode=mode, target_date=target,
+                                publication_target_date=target, semantic_enabled=True)
+                    assert ok is expected_handoff, (label, ok)
+                    if ok:
+                        verified = read_run_handoff(path, post_type=mode, target_date=target, environment=env)
+                        assert verified.collector_response == source, label
+                        assert verified.raw_sha256 == source["_kld_r5_capture"]["raw_payload_sha256"], label
+                        injection = select_run_injection(enabled=True, source_file=path,
+                            post_type=mode, target_date=target, environment=env,
+                            image_observer=lambda _image: None)
+                        assert injection.status == "ready_offline_injection", (label, injection.reason)
+                    else:
+                        assert not Path(path).exists(), label
+                        injection = select_run_injection(enabled=True, source_file=path,
+                            post_type=mode, target_date=target, environment=env)
+                        assert injection.status == "fail_closed", label
+            count += 1
+            print("PASS R1.4 forecast-first capture", *label)
+    assert count == 26
+    print("PASS R1.4 forecast-first capture compatibility 26/26")
+
+
 def _valid(kind):
     target = TODAY.isoformat() if kind == "morning" else TARGET
     snap=build(response(target),kind=kind,target=target)
@@ -364,3 +507,4 @@ def _valid(kind):
 if __name__=="__main__":
     with fixed_clock():
         main()
+        forecast_first_capture_compatibility()

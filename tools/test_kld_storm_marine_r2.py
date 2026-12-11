@@ -449,6 +449,8 @@ def main() -> None:
         check()
         print(f"PASS {check.__name__}")
     print(f"OK: {len(checks)} KLD storm/marine R2 checks passed")
+    from tools.test_kld_weather_payload_r1 import main as payload_checks
+    payload_checks()
 
 
 if __name__ == "__main__":
