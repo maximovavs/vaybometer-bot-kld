@@ -1834,6 +1834,12 @@ async def main() -> None:
             from format_v2 import _preserve_kld_evening_warning
             final_text = _preserve_kld_evening_warning(final_text, raw_msg or legacy_result.text)
         final_text = _kld_apply_hashtag_taxonomy(final_text, mode)
+        if not args.send and not args.semantic_facts_out:
+            from kld_daily_editorial import apply_daily_editorial
+            final_text = apply_daily_editorial(
+                final_text, source=str(raw_msg or legacy_result.text), edition=mode,
+                visibility_context=_visibility_context_sidecar_payload(visibility_context, mode=mode),
+            )
         if final_text != final_result.text:
             final_result = type(final_result)(text=final_text, issues=final_result.issues)
         final_label = "FORMAT_V2 MESSAGE"
