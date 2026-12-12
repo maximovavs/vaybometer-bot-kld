@@ -368,6 +368,232 @@ class ImageFirstWeatherTruth(unittest.TestCase):
                 self._exercise(mode, expire=True)
 
 
+class AIPresentationWeatherTruth(unittest.TestCase):
+    """Real factual validator and delivery function; injected external boundaries."""
+
+    @staticmethod
+    def message(condition="⛅ переменная облачность", *, day="20.07.2026", extra="", temps="22/15"):
+        return (f"<b>Калининградская область ({day})</b>\n"
+                f"🏙 Калининград — {temps} °C • {condition} • 💨 3 м/с\n"
+                f"{extra}\n#Калининград")
+
+    @staticmethod
+    def facts(message, mode="evening"):
+        from kld_informative_cover import extract_kld_cover_facts
+        return extract_kld_cover_facts(message, post_type=mode)
+
+    @staticmethod
+    def validate(message, facts, *, kind="ai", mode="evening"):
+        from kld_informative_cover import validate_kld_cover_semantics
+        return validate_kld_cover_semantics(message, facts, post_type=mode, presentation_kind=kind)
+
+    def delivery(self, message, *, mode="evening", accepted=True, verdict="ACCEPT",
+                 provider_failure=False, presentation_failure=False, tamper=False):
+        import argparse
+        from types import SimpleNamespace
+        from PIL import Image
+        import daily_ai_presentation as presentation
+        import kld_informative_cover as cover
+        from tools import kld_visual_fixture_image as delivery
+
+        events = []
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            raw = root / "raw.png"
+            Image.new("RGB", (64, 64), (70, 110, 140)).save(raw)
+            date = self.facts(message, mode)["date"]
+            target = "-".join(reversed(date.split(".")))
+            args = argparse.Namespace(post_type=mode, send_to_test=True, chat_id="test",
+                                      caption="test caption", cover_path=str(root / "cover.png"))
+            candidate = dict(
+                variation_attempt=1, cache_key="fixture", style_name="fixture", image_prompt="fixture",
+                metadata=dict(forecast_date=target, target_date=target, scene_family="lagoon",
+                              composition="open horizon", prompt_version="fixture"),
+            )
+
+            def generate(**_kwargs):
+                events.append("provider")
+                if provider_failure:
+                    raise RuntimeError("fixture provider failure")
+                return str(raw)
+
+            def evaluate(path, **_kwargs):
+                events.append("dedup")
+                return SimpleNamespace(accepted=accepted, reason="accepted" if accepted else "exact_duplicate",
+                                       sha256="a" * 64, perceptual_hash="0" * 16,
+                                       min_distance=23, matched_entry=None)
+
+            def semantic_gate(*_args, **_kwargs):
+                events.append("semantic:" + verdict)
+                return SimpleNamespace(accepted=verdict == "ACCEPT", decision=verdict, reason="fixture verdict",
+                                       as_payload=lambda: {"decision": verdict, "reason": "fixture verdict"})
+
+            def brand(*args, **kwargs):
+                events.append("brand")
+                if presentation_failure:
+                    raise RuntimeError("fixture presentation failure")
+                return presentation.render_branded_ai_presentation(*args, **kwargs)
+
+            def fallback(*args, **kwargs):
+                events.append("curated")
+                return cover.render_kld_informative_cover(*args, **kwargs)
+
+            def send(path, *_args, **_kwargs):
+                events.append("send")
+                with Image.open(path) as image:
+                    self.assertEqual(image.size, (1080, 1350))
+                    if path != args.cover_path:
+                        self.assertEqual(image.info["presentation_version"], presentation.PRESENTATION_VERSION)
+                return 501
+
+            def record(**kwargs):
+                events.append("history")
+                if "brand" in events and not presentation_failure:
+                    self.assertEqual(kwargs["image_path"], str(raw))
+                return {"sha256": "b" * 64, "scene_family": kwargs["scene_family"]}
+
+            def validate(message, facts, **kwargs):
+                # Never replace the validator by valid=True. Only inject a deliberate tamper.
+                if tamper and kwargs.get("presentation_kind") == "ai":
+                    facts = deepcopy(facts)
+                    facts["actual_values"]["temp_max_c"] = 999
+                return cover.validate_kld_cover_semantics(message, facts, **kwargs)
+
+            with patch.object(delivery, "_candidate_payloads", return_value=([candidate], [], [])), \
+                    patch.object(delivery, "evaluate_semantic_qa", side_effect=semantic_gate):
+                outcome = delivery.execute_image_delivery(
+                    args=args, message=message, initial_payload=candidate, visibility_context=None,
+                    history_path=root / "history.json", generate_image=generate, evaluate_candidate=evaluate,
+                    cover_renderer=fallback, validate_cover=validate, send_photo=send, record_publication=record,
+                    presentation_renderer=brand, semantic_qa=lambda *_a, **_kw: None, semantic_qa_facts={},
+                )
+            if outcome["result"] == "sent":
+                self.assertNotEqual(outcome["source_sha256"], outcome["published_sha256"])
+                self.assertTrue(outcome["presentation_validation"]["valid"])
+            return outcome, events
+
+    def test_partly_cloudy_ai_does_not_depend_on_catalog(self):
+        import kld_informative_cover as cover
+        for mode in ("morning", "evening"):
+            with self.subTest(mode=mode):
+                message = self.message()
+                facts = self.facts(message, mode)
+                self.assertEqual(facts["weather"]["weather_main"], "partly_cloudy")
+                with patch.object(cover, "select_asset", side_effect=AssertionError("AI must not consult atlas")) as selector:
+                    self.assertTrue(self.validate(message, facts, mode=mode)["valid"])
+                    outcome, events = self.delivery(message, mode=mode)
+                    selector.assert_not_called()
+                self.assertEqual(outcome["result"], "sent", outcome)
+                self.assertEqual(events, ["provider", "dedup", "semantic:ACCEPT", "brand", "send", "history"])
+                self.assertFalse(outcome["cover_attempted"])
+                self.assertEqual(outcome["telegram_image_message_id"], 501)
+
+    def test_partly_cloudy_curated_stays_fail_closed(self):
+        message = self.message()
+        facts = self.facts(message)
+        with self.assertRaisesRegex(RuntimeError, "no compatible scenario"):
+            self.validate(message, facts, kind="curated")
+        CuratedWeatherTruth.assert_aborts_before_atlas(self, facts, message, "evening")
+        outcome, events = self.delivery(message, provider_failure=True)
+        self.assertEqual(outcome["result"], "failed_nonfatal")
+        self.assertEqual(events, ["provider", "curated"])
+        self.assertFalse(outcome["telegram_image_sent"])
+        self.assertFalse(outcome["history_recorded"])
+
+    def test_unknown_incomplete_unsupported_do_not_qualify_ai(self):
+        for message in (self.message("—"), self.message("—", temps="н/д"),
+                        self.message(extra="Погодные данные неполные."),
+                        self.message("гроза не ожидается"), self.message("дождь не ожидается")):
+            with self.subTest(message=message):
+                facts = self.facts(message)
+                self.assertFalse(self.validate(message, facts)["valid"])
+                outcome, events = self.delivery(message)
+                self.assertFalse(outcome["telegram_image_sent"])
+                self.assertNotIn("brand", events)
+                self.assertNotIn("history", events)
+        message = self.message()
+        facts = self.facts(message)
+        facts["weather"]["weather_main"] = "unsupported"
+        self.assertFalse(self.validate(message, facts)["valid"])
+        with self.assertRaises(ValueError):
+            self.validate(message, facts, kind="invalid")
+
+    def test_tampering_and_missing_numbers_are_rejected(self):
+        message = self.message(extra="⚠️ Штормовое предупреждение: гроза.")
+        facts = self.facts(message)
+        self.assertTrue(self.validate(message, facts)["valid"])
+        self.assertIsNone(facts["actual_values"]["gust_mps"])
+        mutations = (
+            ("facts", None, ["СНЕГ"]), ("weather", "weather_main", "clear"),
+            ("weather", "thunderstorm", False), ("weather", "hazard_reasons", []),
+            ("weather", "evidence", {}), ("actual_values", "gust_mps", 10),
+            ("actual_values", "temp_max_c", 999), ("actual_values", "temp_max_c", float("nan")),
+            ("actual_values", "temp_max_c", True), ("actual_values", "temp_max_c", "22"),
+        )
+        for group, key, value in mutations:
+            with self.subTest(group=group, key=key, value=value):
+                changed = deepcopy(facts)
+                if key is None:
+                    changed[group] = value
+                else:
+                    changed[group][key] = value
+                self.assertFalse(self.validate(message, changed)["valid"])
+        outcome, events = self.delivery(self.message(), tamper=True)
+        self.assertFalse(outcome["telegram_image_sent"])
+        self.assertNotIn("brand", events)
+
+    def test_typed_hazard_and_winter_clear_curated_contract_is_strict(self):
+        for message, scenario in ((self.message(extra="⚠️ Штормовое предупреждение: гроза."), "overcast"),
+                                  (self.message("☀️ ясно", day="20.12.2026", temps="6/1"), "winter_clear")):
+            with self.subTest(scenario=scenario):
+                facts = self.facts(message)
+                self.assertTrue(self.validate(message, facts)["valid"])
+                selected, asset, _ = curated.select_asset(facts, post_type="evening", source_text=message)
+                self.assertEqual(selected, scenario)
+                curated_facts = dict(facts, curated_scenario=selected, curated_asset_id=asset)
+                self.assertTrue(self.validate(message, curated_facts, kind="curated")["valid"])
+                self.assertFalse(self.validate(message, curated_facts)["valid"])
+                for field, value in (("curated_scenario", "wrong"), ("curated_asset_id", "wrong")):
+                    changed = dict(curated_facts, **{field: value})
+                    self.assertFalse(self.validate(message, changed, kind="curated")["valid"])
+
+    def test_catalog_inconsistency_cannot_authorize_curated(self):
+        message = self.message("☁️ облачно")
+        facts = self.facts(message)
+        for pools in ({}, {"overcast": ()}, {"overcast": ("not_in_manifest",)}):
+            with self.subTest(pools=pools), patch.object(curated, "_SCENARIO_POOLS", pools):
+                self.assertTrue(self.validate(message, facts)["valid"])
+                with self.assertRaises(RuntimeError):
+                    self.validate(message, facts, kind="curated")
+        with TemporaryDirectory() as tmp, patch.object(curated, "_load_atlas", side_effect=AssertionError("invalid asset must not render")) as atlas:
+            with self.assertRaisesRegex(RuntimeError, "not eligible for scenario"):
+                curated.render_curated_cover(facts, post_type="evening", source_text=message,
+                                             output_path=Path(tmp) / "cover.png", asset_id="not_in_manifest")
+            atlas.assert_not_called()
+
+    def test_semantic_veto_and_dedup_never_reach_branding(self):
+        message = self.message()
+        for options in ({"verdict": "REJECT"}, {"verdict": "UNKNOWN"}, {"accepted": False}):
+            with self.subTest(options=options):
+                outcome, events = self.delivery(message, **options)
+                self.assertFalse(outcome["telegram_image_sent"])
+                self.assertFalse(outcome["history_recorded"])
+                self.assertNotIn("brand", events)
+                self.assertNotIn("send", events)
+                self.assertEqual(events[-1], "curated")
+
+    def test_genuine_presentation_failure_keeps_curated_fallback(self):
+        from PIL import Image
+        message = self.message("☁️ облачно")
+        atlas = Image.new("RGB", tuple(curated._MANIFEST["atlas_size"]), (91, 109, 128))
+        with patch.object(curated, "_load_atlas", return_value=atlas):
+            outcome, events = self.delivery(message, presentation_failure=True)
+        self.assertEqual(outcome["backend"], "local_informative_cover", outcome)
+        self.assertTrue(outcome["cover_validation"]["valid"])
+        self.assertEqual(outcome["fallback_reason"], "presentation_failure")
+        self.assertEqual(events, ["provider", "dedup", "semantic:ACCEPT", "brand", "curated", "dedup", "send", "history"])
+
+
 def run_suite():
     loader = unittest.defaultTestLoader
     suite = unittest.TestSuite(loader.loadTestsFromTestCase(cls) for cls in (
@@ -376,6 +602,10 @@ def run_suite():
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     if not result.wasSuccessful():
         raise AssertionError("KLD curated weather truth regressions failed")
+    ai_suite = loader.loadTestsFromTestCase(AIPresentationWeatherTruth)
+    ai_result = unittest.TextTestRunner(verbosity=2).run(ai_suite)
+    if not ai_result.wasSuccessful():
+        raise AssertionError("KLD AI presentation weather truth regressions failed")
 
 
 if __name__ == "__main__":
