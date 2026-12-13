@@ -14,9 +14,13 @@ def content(text):
     return [row for row in text.splitlines() if row.strip()]
 
 
-def plan(text, mode):
+def plan_rows(text, mode):
     prefix = "✅ План:" if mode == "morning" else "✅ План завтра:"
-    rows = [row for row in content(text) if row.startswith(prefix)]
+    return [row for row in content(text) if row.startswith(prefix)]
+
+
+def plan(text, mode):
+    rows = plan_rows(text, mode)
     assert len(rows) == 1, rows
     return rows[0]
 
@@ -29,7 +33,7 @@ class EditorialLayout(unittest.TestCase):
                 return harness.run_publisher(raw, mode, target, on=on)[0]
         return harness.run_publisher(raw, mode, target, on=on)[0]
 
-    def compare(self, raw, mode, target, *, must_change=False, lead=None):
+    def compare(self, raw, mode, target, *, must_change=False, lead=None, plan_absent=False):
         old = {on: self.run_real(raw, mode, target, on=on, baseline=True) for on in (False, True)}
         new = {on: self.run_real(raw, mode, target, on=on) for on in (False, True)}
         proposed = propose_daily_layout(old[False], mode)
@@ -37,7 +41,12 @@ class EditorialLayout(unittest.TestCase):
         for on in (False, True):
             with self.subTest(on=on):
                 self.assertEqual(Counter(content(new[False])), Counter(content(new[on])))
-                self.assertEqual(plan(old[on], mode), plan(new[on], mode))
+                if plan_absent:
+                    self.assertEqual([], plan_rows(old[on], mode))
+                    self.assertEqual([], plan_rows(new[on], mode))
+                    self.assertEqual(old[on], new[on])
+                else:
+                    self.assertEqual(plan(old[on], mode), plan(new[on], mode))
                 self.assertEqual(content(old[on])[0], content(new[on])[0])
                 self.assertEqual(content(old[on])[-1], content(new[on])[-1])
                 self.assertTrue(_visual_parity(old[on], new[on], mode, None))
@@ -59,13 +68,32 @@ class EditorialLayout(unittest.TestCase):
         for mode, target, source in (("morning", "2026-06-19", scheduled.MORNING),
                                      ("evening", "2026-06-20", scheduled.EVENING)):
             with self.subTest(mode=mode):
-                self.compare(scheduled.source_for(mode, source), mode, target, must_change=True)
+                # The ordinary evening plan is removed by production astronomy cleanup.
+                self.compare(scheduled.source_for(mode, source), mode, target,
+                             must_change=mode == "morning", plan_absent=mode == "evening")
+
+    def test_evening_protective_plan_moves_after_warning(self):
+        # The real safety path keeps this protective plan with astronomy cleanup on.
+        source = scheduled.fixture("test_format_v2_evening_kld.py", "RAIN_EVENING")
+        old, new = self.compare(scheduled.source_for("evening", source), "evening",
+                                "2026-06-20", must_change=True)
+        for on in (False, True):
+            with self.subTest(on=on):
+                before, after = content(old[on]), content(new[on])
+                plan_row = plan(old[on], "evening")
+                self.assertIn("при опасных явлениях", plan_row)
+                self.assertEqual([row for row in before if row != plan_row],
+                                 [row for row in after if row != plan_row])
+                warning_indices = [i for i, row in enumerate(after) if row.startswith("⚠️")]
+                self.assertTrue(warning_indices)
+                self.assertLess(max(warning_indices), after.index(plan_row))
 
     def test_qualified_visibility_real_paths(self):
         for mode, target in (("morning", "2026-06-19"), ("evening", "2026-06-20")):
             with self.subTest(mode=mode):
                 source, ctx, row = scheduled.visibility_case(mode, target)
-                self.compare(scheduled.source_for(mode, source, ctx), mode, target, lead=row)
+                self.compare(scheduled.source_for(mode, source, ctx), mode, target, lead=row,
+                             plan_absent=mode == "evening")
 
     def test_hazard_and_incomplete_real_paths(self):
         storm_evening = scheduled.fixture("test_format_v2_evening_kld.py", "STORM_REAL_EVENING")
