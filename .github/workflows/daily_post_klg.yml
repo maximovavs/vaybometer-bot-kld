@@ -139,6 +139,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Anchor KLD scheduled morning cycle
+        id: kld_morning_anchor
         if: github.event_name == 'schedule'
         run: python3 kld_morning_cycle.py --github-env "$GITHUB_ENV"
       - name: Restore KLD delivery receipts
@@ -384,7 +385,7 @@ jobs:
       # unverified NOAA evidence. Other diagnostics are still retained.
       - name: Seal KLD NOAA evidence before artifact upload
         id: kld_noaa_evidence_check
-        if: ${{ always() && env.KLD_NOAA_EVIDENCE_DIR != '' }}
+        if: ${{ always() && env.KLD_NOAA_EVIDENCE_DIR != '' && (github.event_name != 'schedule' || steps.kld_morning_anchor.outcome == 'success') }}
         run: >
           python tools/verify_kld_noaa_artifact.py seal --dir "$KLD_NOAA_EVIDENCE_DIR"
           --publication-result image_result.json
