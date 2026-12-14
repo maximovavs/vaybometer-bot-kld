@@ -430,6 +430,12 @@ def test_r10_workflow_preserves_seal_and_upload_order():
     workflow = (Path(__file__).resolve().parents[1]/".github/workflows/daily_post_klg.yml").read_text()
     morning = workflow.split("  morning:",1)[1].split("  evening:",1)[0]
     assert morning.index("Seal KLD NOAA evidence") < morning.index("Upload KLD morning publication diagnostics")
+    anchor = morning.split("- name: Anchor KLD scheduled morning cycle", 1)[1].split("- name:", 1)[0]
+    assert "id: kld_morning_anchor" in anchor
+    assert "if: github.event_name == 'schedule'" in anchor
+    seal_step = morning.split("- name: Seal KLD NOAA evidence before artifact upload", 1)[1].split("- name:", 1)[0]
+    assert "if: ${{ always() && env.KLD_NOAA_EVIDENCE_DIR != '' && (github.event_name != 'schedule' || steps.kld_morning_anchor.outcome == 'success') }}" in seal_step
+
     for arg in ("--publication-result image_result.json", "--prompt-metadata image_prompt_metadata.json",
                 '--delivery-dir "$KLD_DELIVERY_DIR"', '--production-chat-id "$CHANNEL_ID_KLG"'):
         assert arg in morning
