@@ -23,6 +23,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -143,21 +144,11 @@ jobs:
           save_chart(24*7, "schumann_amp_7d.png")
           PY
 
-      - name: Commit & push if changed (JSON + charts)
+      - name: Commit verified Schumann outputs if changed
         id: commit
-        run: |
-          set -e
-          git config user.name  "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add schumann_hourly.json schumann_amp_48h.png schumann_amp_7d.png || true
-          if git diff --cached --quiet; then
-            echo "changed=false" >> $GITHUB_OUTPUT
-            echo "No changes to commit"
-          else
-            git commit -m "schumann: update (v2.4; fix-history; charts) $(date -u +'%Y-%m-%dT%H:%MZ')"
-            git push
-            echo "changed=true" >> $GITHUB_OUTPUT
-          fi
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python tools/signed_collector_commit.py schumann
 
       - name: Upload artifacts (JSON + charts)
         if: always()
