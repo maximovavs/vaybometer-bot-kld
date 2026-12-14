@@ -906,6 +906,7 @@ def execute_image_delivery(
                             factual_metadata,
                             post_type=args.post_type,
                             visibility_context=visibility_context,
+                            presentation_kind="ai",
                         )
                     )
                     if not presentation_validation.get("valid"):
