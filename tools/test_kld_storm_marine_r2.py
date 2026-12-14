@@ -217,7 +217,7 @@ def _fresh_application_modules():
 
 
 def run_entrypoint(mode: str, scenario: str, *, marine: str = "exact", source: str | None = None,
-                   overrides: dict | None = None) -> SimpleNamespace:
+                   overrides: dict | None = None, legacy_layout: bool = False) -> SimpleNamespace:
     transport = _Transport(scenario, marine)
     env = {**PROD_COMMON, **PROD_JOB[mode], **(overrides or {})}
     with tempfile.TemporaryDirectory() as tmp, _fresh_application_modules(), contextlib.ExitStack() as stack:
@@ -241,6 +241,10 @@ def run_entrypoint(mode: str, scenario: str, *, marine: str = "exact", source: s
         if source is not None:
             import post_common
             stack.enter_context(patch.object(post_common, "build_message", lambda **_kw: source))
+        if legacy_layout:
+            # Patch only the test's freshly imported presentation seam.
+            stack.enter_context(patch("kld_daily_editorial.apply_daily_editorial",
+                                      new=lambda body, **_kw: body))
         stdout = io.StringIO()
         with contextlib.redirect_stdout(stdout):
             runpy.run_path(str(ROOT / "safe_test_post.py"), run_name="__main__")
@@ -309,7 +313,7 @@ def morning_calm_has_no_alert() -> None:
     assert "Штормовое" not in final and CAUTION not in final and "/10" in final, final
 
 
-def morning_historic_replay_matches_publication() -> None:
+def _historic_replay_fixture() -> tuple[str, list[str]]:
     """2026-12-08 production text through the production preview command.
 
     Published (run head 9e69acf0) vs main: the regional line needs the structured
@@ -321,6 +325,25 @@ def morning_historic_replay_matches_publication() -> None:
     expected = [line for line in published.strip().splitlines() if not line.startswith("🌡 По области:")]
     expected.insert(next(i for i, l in enumerate(expected) if l.startswith("✨ VayboMeter")) + 1, CAUTION)
     expected[-1] = "#Калининград #Погода #Сегодня"
+    return source, expected
+
+
+def morning_historic_replay_matches_publication() -> None:
+    source, expected = _historic_replay_fixture()
+    result = run_entrypoint("morning", "calm", source=source, legacy_layout=True)
+    assert result.final.strip().splitlines() == expected, result.final
+    assert "4.8/10 — сложный" in result.final
+    assert not result.transport.forecast
+
+
+def morning_historic_replay_e3_moves_only_plan() -> None:
+    source, expected = _historic_replay_fixture()
+    plan = "✅ План: утром оставить запас дистанции и времени; позже сверить ветер и осадки."
+    visibility = "🌫 Видимость: утром местами снижена; местами около 3140 м; на дорогах и у побережья обзор короче обычного."
+    assert expected.count(plan) == expected.count(visibility) == 1
+    assert expected.index(visibility) < expected.index(plan)
+    expected.remove(plan)
+    expected.insert(expected.index(visibility) + 1, plan)
     result = run_entrypoint("morning", "calm", source=source)
     assert result.final.strip().splitlines() == expected, result.final
     assert "4.8/10 — сложный" in result.final
@@ -436,6 +459,7 @@ def main() -> None:
         morning_lower_tier_keeps_caution_and_editorial,
         morning_calm_has_no_alert,
         morning_historic_replay_matches_publication,
+        morning_historic_replay_e3_moves_only_plan,
         evening_neutral_marine_note_is_not_a_sup_stop,
         evening_storm_keeps_real_stops,
         evening_marine_slot_fixtures,
