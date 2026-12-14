@@ -31,16 +31,6 @@ def _font(size: int, *, bold: bool = False):
     return ImageFont.load_default()
 
 
-def _section_value(text: str, heading: str) -> str:
-    lines = [line.strip() for line in str(text or "").splitlines()]
-    for index, line in enumerate(lines):
-        if line == heading:
-            for candidate in lines[index + 1:]:
-                if candidate:
-                    return candidate
-    return ""
-
-
 def _week_label(text: str, start: date) -> str:
     for raw in str(text or "").splitlines():
         line = raw.strip()
@@ -50,30 +40,45 @@ def _week_label(text: str, start: date) -> str:
 
 
 def _wrap(draw: Any, text: str, font: Any, max_width: int, max_lines: int = 2) -> list[str]:
-    words = str(text or "").split()
-    if not words:
-        return ["ДАННЫЕ ОБНОВЛЯЮТСЯ"]
+    """Fit the entire fact or refuse this layout; never append an ellipsis."""
+    words = str(text or "").split() or ["ДАННЫЕ", "ОБНОВЛЯЮТСЯ"]
     lines: list[str] = []
     current = ""
+
+    def width(value: str) -> int:
+        x0, _, x1, _ = draw.textbbox((0, 0), value, font=font)
+        return x1 - x0
+
     for word in words:
+        if width(word) > max_width:
+            raise ValueError("Weekly cover fact cannot fit without truncation")
         probe = f"{current} {word}".strip()
-        box = draw.textbbox((0, 0), probe, font=font)
-        if box[2] - box[0] <= max_width:
+        if width(probe) <= max_width:
             current = probe
             continue
-        if current:
-            lines.append(current)
-        current = word
-        if len(lines) >= max_lines:
-            break
-    if current and len(lines) < max_lines:
         lines.append(current)
-    if len(lines) == max_lines and len(" ".join(lines).split()) < len(words):
-        last = lines[-1]
-        while last and draw.textbbox((0, 0), last + "…", font=font)[2] > max_width:
-            last = last[:-1].rstrip()
-        lines[-1] = last + "…"
-    return lines[:max_lines]
+        if len(lines) >= max_lines:
+            raise ValueError("Weekly cover fact cannot fit without truncation")
+        current = word
+    if current:
+        lines.append(current)
+    return lines
+
+
+def _fit_card(draw: Any, fact: str) -> tuple[Any, list[str], int]:
+    # Preserve the existing two-line layout when it fits. Up to four compact lines
+    # still fit the card; otherwise omit the optional cover with intact text.
+    for size, limit, spacing in ((34, 2, 46), (31, 3, 35), (28, 4, 28)):
+        font = _font(size, bold=True)
+        try:
+            lines = _wrap(draw, fact, font, 815, limit)
+            if any(draw.textbbox((0, 72 + i * spacing), line, font=font)[3] > 190
+                   for i, line in enumerate(lines)):
+                continue
+            return font, lines, spacing
+        except ValueError:
+            continue
+    raise ValueError("Weekly cover fact cannot fit without truncation")
 
 
 def render_weekly_cover(text: str, *, start: date, output_path: str | Path) -> dict[str, Any]:
@@ -85,10 +90,19 @@ def render_weekly_cover(text: str, *, start: date, output_path: str | Path) -> d
             logging.getLogger(__name__).warning("Weekly photo cover failed; reverting to legacy cover: %s", exc)
     from PIL import Image, ImageDraw, PngImagePlugin
 
+    from weekly_photo_cover import _critical_warning, _section_lines, _sport_warning
+
     week_label = _week_label(text, start)
-    main_fact = _section_value(text, "✨ Главный фон недели")
-    weather_fact = _section_value(text, "🌦 Погода")
-    sea_fact = _section_value(text, "🌊 Балтика")
+    source_sections = [_section_lines(text, heading) for heading in
+                       ("✨ Главный фон недели", "🌦 Погода", "🌊 Балтика")]
+    if any(_sport_warning(line) for line in _section_lines(text, "🏄 Вода и спорт")):
+        raise ValueError("Weekly cover cannot represent a separate water/sport warning")
+    # Keep the original first line (including uncertainty) and all independent
+    # later warnings. The card must fit this projection in full, or be omitted.
+    main_fact, weather_fact, sea_fact = (
+        "\n".join(section[:1] + [line for line in section[1:] if _critical_warning(line)])
+        for section in source_sections
+    )
     variant = ("baltic_slate", "amber_coast", "north_sea")[start.isocalendar().week % 3]
 
     palettes = {
@@ -125,16 +139,15 @@ def render_weekly_cover(text: str, *, start: date, output_path: str | Path) -> d
         ("БАЛТИКА", sea_fact),
     )
     y = 370
-    body_font = _font(34, bold=True)
     label_font = _font(24, bold=True)
     for label, fact in cards:
         draw.rounded_rectangle((88, y, 992, y + 190), radius=26, fill=(248, 250, 247), outline=(218, 230, 230), width=2)
         draw.text((125, y + 24), label, font=label_font, fill=(42, 100, 119))
-        lines = _wrap(draw, fact, body_font, 815, 2)
+        body_font, lines, spacing = _fit_card(draw, fact)
         line_y = y + 72
         for line in lines:
             draw.text((125, line_y), line, font=body_font, fill=(18, 40, 52))
-            line_y += 46
+            line_y += spacing
         y += 220
 
     output = Path(output_path)

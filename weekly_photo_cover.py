@@ -290,17 +290,61 @@ def _kld_coast_header(draw: Any, start: date) -> tuple[tuple[int, int, int, int]
     return tuple(boxes)
 
 
+# Winter JPEGs are opt-in, reviewed local archive photos, not forecast illustrations.
+# See assets/weekly/kld/WINTER_ASSETS.md for the manifest and provenance contract.
+def _kld_winter_photo_week(start: date) -> bool:
+    return all((start + timedelta(days=offset)).month in (12, 1, 2) for offset in range(7))
+
+
+def _kld_winter_photo(root: Path, start: date) -> tuple[Path, dict[str, Any]]:
+    import json
+    manifest = root / "winter_manifest.json"
+    if not manifest.is_file():
+        raise ValueError("No approved KLD winter weekly photo manifest")
+    payload = json.loads(manifest.read_text(encoding="utf-8"))
+    if not isinstance(payload, list):
+        raise ValueError("KLD winter weekly photo manifest must be a list")
+    candidates = []
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("file")
+        if (
+            not isinstance(name, str) or not re.fullmatch(r"kld_winter_[a-z0-9_]+\.jpg", name)
+            or item.get("weather") != "neutral_no_snow_ice_storm"
+            or item.get("kind") not in {"baltic", "landmark"}
+            or not isinstance(item.get("sha256"), str) or not re.fullmatch(r"[a-f0-9]{64}", item["sha256"])
+            or not isinstance(item.get("credit"), str) or not item["credit"].strip()
+            or item.get("license_url") not in {
+                "https://creativecommons.org/licenses/by/3.0/",
+                "https://creativecommons.org/licenses/by/4.0/",
+                "https://creativecommons.org/licenses/by-sa/4.0/",
+            }
+            or not isinstance(item.get("source_url"), str)
+            or not re.fullmatch(r"https://commons\.wikimedia\.org/wiki/File:[^\s]+", item["source_url"])
+        ):
+            continue
+        asset = root / name
+        if asset.is_symlink() or not asset.is_file() or asset.stat().st_size > 8_000_000:
+            continue
+        if hashlib.sha256(asset.read_bytes()).hexdigest() != item["sha256"]:
+            continue
+        candidates.append((asset, item))
+    if not candidates:
+        raise ValueError("No approved KLD winter weekly photo with matching provenance and bytes")
+    candidates.sort(key=lambda entry: (entry[1]["kind"], entry[0].name))
+    return candidates[(start.toordinal() // 7) % len(candidates)]
+
+
 def render_photo_cover(text: str, *, start: date, output_path: str | Path, region: str) -> dict[str, Any]:
-    from PIL import Image, ImageDraw, PngImagePlugin
+    from PIL import Image, ImageDraw, ImageOps, PngImagePlugin
     if region not in ASSETS:
         raise ValueError("Unsupported weekly cover region")
     if not isinstance(text, str) or not text.strip():
         raise ValueError("Weekly cover text required: do not invent data")
-    # These three KLD JPGs show autumn foliage. Never use them for a week
-    # containing September, December, winter, spring or summer dates.
-    # The caller catches this refusal and keeps the complete legacy cover.
-    if region == "kld" and not _kld_autumn_photo_week(start):
-        raise ValueError("KLD autumn-only photo assets cannot cover this week")
+    winter = region == "kld" and _kld_winter_photo_week(start)
+    if region == "kld" and not winter and not _kld_autumn_photo_week(start):
+        raise ValueError("No matching seasonal KLD weekly photo assets")
     main_fact = _section(text, "✨ Главный фон недели")
     weather_fact = _section(text, "🌦 Погода")
     sea_heading = "🌊 Море" if region == "cyprus" else "🌊 Балтика"
@@ -308,7 +352,12 @@ def render_photo_cover(text: str, *, start: date, output_path: str | Path, regio
     if not main_fact or not weather_fact or not sea_fact:
         raise ValueError("Weekly source sections are incomplete; refusing photo cover")
     scenario = _scenario(region, weather_fact, main_fact)
-    asset = Path(__file__).resolve().parent / "assets" / "weekly" / ("cy" if region == "cyprus" else "kld") / ASSETS[region][scenario]
+    root = Path(__file__).resolve().parent / "assets" / "weekly" / ("cy" if region == "cyprus" else "kld")
+    provenance = None
+    if winter:
+        asset, provenance = _kld_winter_photo(root, start)
+    else:
+        asset = root / ASSETS[region][scenario]
     if not asset.is_file():
         raise FileNotFoundError(f"Missing weekly candidate cover: {asset}")
     if asset.stat().st_size > 8_000_000:
@@ -317,7 +366,10 @@ def render_photo_cover(text: str, *, start: date, output_path: str | Path, regio
         source.load()
         if source.width < WIDTH or source.height < HEIGHT:
             raise ValueError("Weekly template resolution too low")
-        image = source.convert("RGB").resize((WIDTH, HEIGHT), Image.Resampling.LANCZOS)
+        if winter:
+            image = ImageOps.fit(source.convert("RGB"), (WIDTH, HEIGHT), Image.Resampling.LANCZOS)
+        else:
+            image = source.convert("RGB").resize((WIDTH, HEIGHT), Image.Resampling.LANCZOS)
     if region == "kld" and asset.name != "kld_baltic_coast.jpg":
         image = _kld_header_glass(image)
     draw = ImageDraw.Draw(image)
@@ -342,6 +394,8 @@ def render_photo_cover(text: str, *, start: date, output_path: str | Path, regio
     # Scan every line of a section: the columns only show its first line.
     if any(_critical_warning(line) for line in _section_lines(text, sea_heading)):
         raise ValueError("Weekly marine alert cannot be represented in photo columns")
+    if region == "kld" and _critical_warning(weather_fact) and not _critical_warning(weather_summary):
+        raise ValueError("Weekly weather alert would be omitted from photo columns")
     if _critical_warning(main_fact) and not _critical_warning(weather_summary):
         raise ValueError("Weekly headline alert would be omitted from photo columns")
     if any(_critical_warning(line) for line in _section_lines(text, "✨ Главный фон недели")[1:]):
@@ -355,7 +409,7 @@ def render_photo_cover(text: str, *, start: date, output_path: str | Path, regio
     facts = [
         ("ПОГОДА", weather_summary, "sun" if scenario in ("sunny", "sunset", "golden") else "cloud"),
         ("ТЕМПЕРАТУРА", temp, "temp"),
-        (("МОРЕ" if region == "cyprus" else "БАЛТИКА"), sea, "sea"),
+        (("БАЛТИКА СЕЙЧАС" if provenance else ("МОРЕ" if region == "cyprus" else "БАЛТИКА")), sea, "sea"),
     ]
     # Glass panels are baked into each JPG at slightly different vertical positions.
     # Keep the bottom text inside their measured safe interior, including all 3 lines.
@@ -364,6 +418,18 @@ def render_photo_cover(text: str, *, start: date, output_path: str | Path, regio
         "kld_baltic_coast.jpg": 1041,
         "kld_golden_city.jpg": 1038,
     }.get(asset.name, 1075)
+    if provenance:
+        # Keep the location photo visibly separate from forecast facts.
+        draw.rounded_rectangle((36, 349, 1044, 455), radius=20, fill=(19, 34, 45))
+        notice_font = _font(23)
+        notice = "Архивное фото · не прогноз погоды"
+        attribution = f"Фото: {provenance['credit']} · кадрирование и оформление"
+        draw.text((64, 365), notice, font=notice_font, fill=white)
+        for i, line in enumerate(_fit(draw, attribution, notice_font, 940, 2)):
+            draw.text((64, 395 + i * 27), line, font=notice_font, fill=light)
+        # New archive JPEGs are bare photographs; paint opaque fact panels.
+        for left in _KLD_COLUMN_LEFT:
+            draw.rounded_rectangle((left - 20, panel_top, left + 275, panel_top + 210), radius=24, fill=(19, 34, 45))
     for index, (heading, value, symbol) in enumerate(facts):
         # Inset all KLD columns past the widest baked-in frame (R12-V).
         # Cyprus remains unchanged; original JPGs and their glass are untouched.
@@ -397,6 +463,12 @@ def render_photo_cover(text: str, *, start: date, output_path: str | Path, regio
         "source_text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
         "backdrop_is_artistic_illustration": True,
     }
+    if provenance:
+        metadata.update(
+            archive_photo=True, archive_kind=provenance["kind"],
+            archive_credit=provenance["credit"], archive_source_url=provenance["source_url"],
+            archive_license_url=provenance["license_url"],
+        )
     info = PngImagePlugin.PngInfo()
     for k, v in metadata.items():
         info.add_text(k, str(v))

@@ -410,7 +410,7 @@ def test_r4_missing_temperature_field():
 
 
 def test_r4_cover_projection():
-    # Exercise actual unchanged renderers, including the autumn photo branch.
+    # Exercise actual renderers, including the autumn photo branch.
     # Synthetic local JPEGs isolate projection from production asset quality;
     # the canonical weekly photo suite separately tests the real atlas.
     from PIL import Image, ImageDraw
@@ -453,8 +453,7 @@ def test_r4_cover_projection():
                             assert meta["renderer_version"] == cover.RENDERER_VERSION
                             assert enabled == "0" or hazard, meta
                             draw = ImageDraw.Draw(Image.new("RGB", (1080, 1350)))
-                            font = cover._font(34, bold=True)
-                            shown = " ".join(" ".join(cover._wrap(draw, meta[key], font, 815, 2))
+                            shown = " ".join(" ".join(cover._fit_card(draw, meta[key])[1])
                                              for key in ("main_fact", "weather_fact"))
                             assert expected_note in shown, shown
                             assert ("гроза" in shown) == hazard, shown
