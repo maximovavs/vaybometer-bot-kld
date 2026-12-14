@@ -115,7 +115,7 @@ def wave_slot_is_exact_local_and_preserves_indices() -> None:
         (["2026-12-08T12:00", "2026-12-09T10:00Z"], (0.4, 5.0)),
     )
     for times, expected in cases:
-        payload = {"hourly": {"time": times, "wave_height": [9.0, 0.4, 1.8], "wave_period": [9.0, 5.0, 6.0]}}
+        payload = {"hourly": {"time": times, "wave_height": [9.0, 0.4, 1.8][:len(times)], "wave_period": [9.0, 5.0, 6.0][:len(times)]}}
         response = SimpleNamespace(raise_for_status=lambda: None, json=lambda: payload)
         with patch.object(post_common, "pendulum", CLOCK), patch.object(
             post_common, "requests", SimpleNamespace(get=lambda *_a, **_kw: response)

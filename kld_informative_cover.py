@@ -5,9 +5,10 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Literal, Mapping
 
 import weather_text
 from curated_fallback_kld import (
@@ -574,8 +575,16 @@ def validate_kld_cover_semantics(
     *,
     post_type: str,
     visibility_context: Mapping[str, Any] | None = None,
+    presentation_kind: Literal["curated", "ai"] = "curated",
 ) -> dict[str, Any]:
-    """Verify that a rendered cover is a faithful projection of its source facts."""
+    """Validate source facts; require scenario/asset eligibility only for curated covers.
+
+    The caller selects the contract, never image metadata. AI mode is used only
+    after the existing image content, dedup and applicable semantic QA gates.
+    It does not certify pixels, and it cannot authorize a curated fallback.
+    """
+    if presentation_kind not in ("curated", "ai"):
+        raise ValueError("unsupported KLD presentation kind")
     expected = extract_kld_cover_facts(
         message,
         post_type=post_type,
@@ -593,6 +602,7 @@ def validate_kld_cover_semantics(
         errors.append("weather metadata is missing")
         actual_weather = {}
     truth_keys = (
+        "weather_main",
         "explicit_storm",
         "actual_precipitation",
         "rain",
@@ -615,21 +625,42 @@ def validate_kld_cover_semantics(
         if actual_weather.get(key) != expected_weather.get(key):
             errors.append(f"weather flag mismatch: {key}")
 
-    scenario, _asset, pool = select_asset(expected, post_type=post_type, source_text=message)
-    if expected_weather.get("hazard_reasons"):
-        if cover_metadata.get("curated_scenario") != scenario:
-            errors.append("typed hazard scenario mismatch")
-        if cover_metadata.get("curated_asset_id") not in pool:
-            errors.append("typed hazard asset mismatch")
-    if (
-        scenario == "winter_clear"
-        or cover_metadata.get("curated_scenario") == "winter_clear"
-        or cover_metadata.get("curated_asset_id") == "kld_winter_clear_01"
-    ):
-        if cover_metadata.get("curated_scenario") != scenario:
-            errors.append("winter clear scenario mismatch")
-        if cover_metadata.get("curated_asset_id") not in pool:
-            errors.append("winter clear asset mismatch")
+    if presentation_kind == "curated":
+        scenario, _asset, pool = select_asset(expected, post_type=post_type, source_text=message)
+        if expected_weather.get("hazard_reasons"):
+            if cover_metadata.get("curated_scenario") != scenario:
+                errors.append("typed hazard scenario mismatch")
+            if cover_metadata.get("curated_asset_id") not in pool:
+                errors.append("typed hazard asset mismatch")
+        if (
+            scenario == "winter_clear"
+            or cover_metadata.get("curated_scenario") == "winter_clear"
+            or cover_metadata.get("curated_asset_id") == "kld_winter_clear_01"
+        ):
+            if cover_metadata.get("curated_scenario") != scenario:
+                errors.append("winter clear scenario mismatch")
+            if cover_metadata.get("curated_asset_id") not in pool:
+                errors.append("winter clear asset mismatch")
+    else:
+        if any(key in cover_metadata for key in ("curated_scenario", "curated_asset_id", "curated_pool")):
+            errors.append("curated metadata is not valid for AI presentation")
+        # Do not let the absence of an atlas scenario turn a qualified image
+        # into a presentation failure. Unknown sky alone is still insufficient;
+        # independently confirmed hazards/visibility keep their existing priority.
+        weather_main = expected_weather.get("weather_main")
+        independent_event = any(expected_weather.get(key) for key in (
+            "hazard_reasons", "explicit_storm", "thunderstorm", "storm_badge",
+            "actual_precipitation", "fog", "mixed_visibility", "reduced_visibility",
+            "strong_wind", "severe_weather",
+        ))
+        dry_states = ("clear", "partly_cloudy", "cloudy")
+        event_states = ("unknown", "drizzle", "rain", "fog", "snow", "storm")
+        # The general parser can classify a negated weather word as a wet or
+        # hazardous state. Only the factual event flags can qualify that route.
+        if weather_main not in dry_states and not (weather_main in event_states and independent_event):
+            errors.append("AI presentation weather state not qualified")
+        if "погодные данные неполные" in message.casefold() and not independent_event:
+            errors.append("AI presentation weather data incomplete")
 
     actual_values = cover_metadata.get("actual_values")
     expected_values = expected["actual_values"]
@@ -639,13 +670,17 @@ def validate_kld_cover_semantics(
     for key, expected_value in expected_values.items():
         actual_value = actual_values.get(key)
         if isinstance(expected_value, (int, float)) or isinstance(actual_value, (int, float)):
-            if expected_value is None or actual_value is None or abs(float(expected_value) - float(actual_value)) > 0.01:
+            if (type(expected_value) not in (int, float) or type(actual_value) not in (int, float)
+                    or not math.isfinite(expected_value) or not math.isfinite(actual_value)
+                    or abs(float(expected_value) - float(actual_value)) > 0.01):
                 errors.append(f"actual value mismatch: {key}")
         elif actual_value != expected_value:
             errors.append(f"actual value mismatch: {key}")
 
     evidence = expected_weather.get("evidence")
     evidence = dict(evidence) if isinstance(evidence, Mapping) else {}
+    if actual_weather.get("evidence") != evidence:
+        errors.append("weather source evidence mismatch")
     for flag in ("explicit_storm", "rain", "drizzle", "snow", "thunderstorm"):
         if expected_weather.get(flag) and not evidence.get(flag):
             errors.append(f"missing source evidence: {flag}")

@@ -290,6 +290,8 @@ jobs:
         run: |
           set -euo pipefail
           python tools/ci_offline_guard/runner.py tools/test_kld_semantic_qa_p1_capture.py
+      - name: Signed KLD collector commit contract (offline)
+        run: python tools/ci_offline_guard/runner.py tools/test_signed_collector_commit.py
       - name: Verify zero attempted network connections in PR regressions
         if: always()
         run: |

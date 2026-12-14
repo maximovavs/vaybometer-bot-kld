@@ -85,9 +85,10 @@ def test_units_dates_and_alignment():
 def test_both_snapshot_sides_and_legacy():
     p = payload()
     p["daily"][GUST] = [25.0] * 7
+    p["daily"]["temperature_2m_max"] = [10.0] * 7
+    p["daily"]["temperature_2m_min"] = [6.0] * 7
     current = build(p)
     old = previous()
-    current["thermal_midpoint_c"] = 8
     for updates in (
         {"max_gust_ms": -1},
         {"max_gust_ms": "25"},

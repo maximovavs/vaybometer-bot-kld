@@ -41,6 +41,7 @@ from typing import Any, Dict, Optional, Tuple, Union, List
 import pendulum
 
 from utils import _get  # HTTP-обёртка (_get_retry внутри)
+from kld_weather_payload import current_hour_value
 
 __all__ = (
     "get_air",
@@ -267,11 +268,8 @@ def get_sst(lat: float, lon: float) -> Optional[float]:
     if not resp or "hourly" not in resp:
         return None
     try:
-        h = resp["hourly"]
-        times = h.get("time", []) or []
-        vals  = h.get("sea_surface_temperature", []) or []
-        v = _pick_nearest_hour(times, vals)
-        return float(v) if isinstance(v, (int, float)) else None
+        return current_hour_value(resp, "sea_surface_temperature", "°C",
+                                  datetime.now(timezone.utc), lower=-273.15)
     except Exception as e:
         logging.warning("Marine SST parse error: %s", e)
         return None

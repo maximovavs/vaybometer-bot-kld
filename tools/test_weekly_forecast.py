@@ -27,6 +27,8 @@ from weekly_cover import RENDERER_VERSION as WEEKLY_COVER_VERSION, render_weekly
 
 WEATHER = {
     "daily_units": {
+        "temperature_2m_max": "°C",
+        "temperature_2m_min": "°C",
         "wind_speed_10m_max": "m/s",
         "wind_gusts_10m_max": "m/s",
         "precipitation_probability_max": "%",
@@ -423,14 +425,16 @@ def _snapshot_days_fixture(*, temp_shift: float = 0.0, rainy_days: int = 2, wind
 def _snapshot_candidate_fixture(**kwargs) -> dict:
     return snapshot_module.build_snapshot_candidate(region="kld",week_start=date(2026,7,6),weather_days=_snapshot_days_fixture(**kwargs),
         weather_coverage_days=7,weather_coverage_complete=True,sea_temps=[20.0]*len(weekly_module.SEA_POINTS),
-        expected_sea_samples=len(weekly_module.SEA_POINTS),wind_evidence_contract=snapshot_module.WIND_EVIDENCE_CONTRACT,generated_at_utc="2026-07-04T20:00:00Z")
+        expected_sea_samples=len(weekly_module.SEA_POINTS),wind_evidence_contract=snapshot_module.WIND_EVIDENCE_CONTRACT,
+        temperature_evidence_contract=snapshot_module.TEMPERATURE_EVIDENCE_CONTRACT,generated_at_utc="2026-07-04T20:00:00Z")
 
 def _previous_candidate(**kwargs) -> dict:
     from datetime import timedelta
     days=[dict(day,date=(date(2026,6,29)+timedelta(days=i)).isoformat()) for i,day in enumerate(_snapshot_days_fixture(**kwargs))]
     return snapshot_module.build_snapshot_candidate(region="kld",week_start=date(2026,6,29),weather_days=days,
         weather_coverage_days=7,weather_coverage_complete=True,sea_temps=[18.0]*len(weekly_module.SEA_POINTS),
-        expected_sea_samples=len(weekly_module.SEA_POINTS),wind_evidence_contract=snapshot_module.WIND_EVIDENCE_CONTRACT,generated_at_utc="2026-06-27T20:00:00Z")
+        expected_sea_samples=len(weekly_module.SEA_POINTS),wind_evidence_contract=snapshot_module.WIND_EVIDENCE_CONTRACT,
+        temperature_evidence_contract=snapshot_module.TEMPERATURE_EVIDENCE_CONTRACT,generated_at_utc="2026-06-27T20:00:00Z")
 
 def _auth(candidate: dict, mid: int = 101) -> dict:
     return snapshot_module.finalize_snapshot(candidate,mid,published_at_utc="2026-07-04T20:05:00Z")
@@ -607,6 +611,272 @@ def test_weekly_temporal_integrity_r1() -> None:
         check()
 
 
+def test_weekly_e4_dated_editorial_projection() -> None:
+    from copy import deepcopy
+    from unittest.mock import patch
+
+    start = date(2026, 7, 6)
+    p = _weekly_api_fixture([f"2026-07-{d:02d}" for d in range(6, 13)])
+    p["daily"]["precipitation_probability_max"][1] = 65
+    p["daily"]["wind_gusts_10m_max"][2] = 12
+    p["daily"]["temperature_2m_min"][3] = -1
+    p = weather_module._annotate_weekly_payload(
+        p, start_date="2026-07-06", end_date="2026-07-12")
+
+    def render(payload, **kwargs):
+        return build_weekly_forecast(start, weather_payload=payload, air_data={},
+            sea_temps=[], kp_tuple=(None, "", None, "fixture"), lunar_data={},
+            astro_events_paths=[Path("__missing_astro_events.json")], **kwargs)
+
+    def day(text, label="06.07"):
+        matches = [row for row in text.splitlines() if row.startswith(label + " — ")]
+        assert len(matches) == 1, (label, text)
+        return matches[0]
+
+    text = render(p)
+    assert "По дням · Калининград (суточный прогноз):" in text
+    assert "макс. 20°C; мин. 12°C; ветер до 5 м/с; порывы до 8 м/с; вероятность осадков до 20%" in day(text)
+    assert "мин. -1°C" in day(text, "09.07")
+    assert "Сложнее по осадкам, ветру и явлениям: 07.07, 08.07." in text
+    assert "Относительно благоприятнее по осадкам и ветру: 06.07, 10.07, 11.07, 12.07;" in text
+    assert text.index("🏄 Вода и спорт") < text.index("✅ Как прожить неделю") < text.index("🧲 Космопогода сейчас")
+    assert text.splitlines()[-1] == weekly_module.HASHTAGS
+    for d in range(6, 13):
+        day(text, f"{d:02d}.07")
+
+    hazard = deepcopy(p)
+    hazard["daily"]["weathercode"][0] = 66
+    hazard["daily"]["wind_gusts_10m_max"][0] = 25
+    alert = render(hazard)
+    assert "ледяной дождь" in day(alert) and "штормовые порывы" in day(alert)
+    assert "Относительно благоприятнее" not in alert
+    assert "при опасных явлениях отложить прогулки и выходы на воду" in alert
+    assert "SUP: безопасность по спотам и времени не подтверждена" in alert
+
+    for field, invalid, forbidden in (
+        ("temperature_2m_max", True, "макс."),
+        ("temperature_2m_min", -274, "мин."),
+        ("temperature_2m_max", 0, "макс."),
+        ("wind_gusts_10m_max", "25", "порывы"),
+        ("wind_gusts_10m_max", 2, "порывы"),
+        ("precipitation_probability_max", 101, "вероятность"),
+    ):
+        bad = deepcopy(p)
+        bad["daily"][field][0] = invalid
+        result = render(bad)
+        assert forbidden not in day(result), (field, invalid, result)
+        assert "Относительно благоприятнее" not in result, result
+
+    for field, unit, forbidden in (
+        ("temperature_2m_max", "°F", "макс."),
+        ("wind_gusts_10m_max", "km/h", "порывы"),
+        ("precipitation_probability_max", "mm", "вероятность"),
+    ):
+        bad = deepcopy(p)
+        bad["daily_units"][field] = unit
+        result = render(bad)
+        assert forbidden not in day(result), result
+        assert "Относительно благоприятнее" not in result
+
+    duplicate = deepcopy(p)
+    duplicate["daily"]["time"][1] = duplicate["daily"]["time"][0] + "T12:00"
+    result = render(duplicate)
+    assert day(result).endswith("нет подтверждённых показателей")
+    assert day(result, "07.07").endswith("нет подтверждённых показателей")
+    assert "Относительно благоприятнее" not in result
+    bad = deepcopy(p)
+    bad["daily"]["wind_gusts_10m_max"].pop()
+    assert "порывы" not in day(render(bad))
+    bad = deepcopy(p)
+    bad["daily"]["weather_code"] = [95] * 7
+    assert "Относительно благоприятнее" not in render(bad)
+    assert "По дням ·" not in render({})
+    bad = deepcopy(p)
+    bad["daily"]["date"] = list(reversed(bad["daily"]["time"]))
+    assert "По дням ·" not in render(bad)
+    bad = deepcopy(p)
+    bad["_weekly_meta"]["requested_start"] = "2026-07-05"
+    assert "По дням ·" not in render(bad)
+    calm = deepcopy(p)
+    calm["daily"]["wind_speed_10m_max"] = [0] * 7
+    calm["daily"]["wind_gusts_10m_max"] = [0] * 7
+    calm["daily"]["precipitation_probability_max"] = [0] * 7
+    calm["daily"]["weathercode"] = [0] * 7
+    calm["daily"]["temperature_2m_min"][0] = 0
+    quiet = render(calm)
+    assert "мин. 0°C; ветер до 0 м/с; порывы до 0 м/с; вероятность осадков до 0%" in day(quiet)
+    assert "Сложнее по осадкам" not in quiet and "Относительно благоприятнее" not in quiet
+
+    # Existing cover facts and all warnings survive the optional length fallback.
+    with patch.object(weekly_module, "_weekly_editorial_days", return_value=[]):
+        plain = render(hazard, delta_lines=["x"])
+    filler = "x" * (4090 - len(plain.encode("utf-16-le")) // 2 + 1)
+    with patch.object(weekly_module, "_weekly_editorial_days", return_value=[]):
+        expected = render(hazard, delta_lines=[filler])
+    assert len(expected.encode("utf-16-le")) // 2 <= 4096
+    assert render(hazard, delta_lines=[filler]) == expected
+    for heading in ("✨ Главный фон недели", "🌦 Погода", "🌊 Балтика"):
+        def first(body):
+            rows = body.splitlines()
+            return rows[rows.index(heading) + 1]
+        assert first(alert) == first(plain)
+    _Parser().feed(text)
+
+
+def test_weekly_shared_temperature_evidence() -> None:
+    from copy import deepcopy
+    from datetime import timedelta
+
+    start = date(2026, 7, 6)
+    p = weather_module._annotate_weekly_payload(
+        _weekly_api_fixture([f"2026-07-{d:02d}" for d in range(6, 13)]),
+        start_date=str(start), end_date=str(start + timedelta(days=6)))
+
+    def render(payload):
+        return build_weekly_forecast(start, weather_payload=payload, air_data={},
+            sea_temps=[], kp_tuple=(None, "", None, "fixture"), lunar_data={},
+            astro_events_paths=[Path("__missing_astro_events.json")])
+
+    def snapshot(payload):
+        return weekly_module._build_snapshot_candidate(start, payload, [])
+
+    def assert_no_thermal(payload):
+        text = render(payload)
+        assert "Температура держится в диапазоне" not in text, text
+        assert "Относительно благоприятнее" not in text, text
+        cand = snapshot(payload)
+        if cand is not None:
+            assert "temperature_evidence_contract" not in cand
+            for key in ("weekly_min_c", "weekly_max_c", "mean_daily_low_c",
+                        "mean_daily_high_c", "thermal_midpoint_c"):
+                assert cand[key] is None, (key, cand)
+        return text, cand
+
+    good = snapshot(p)
+    assert good["temperature_evidence_contract"] == snapshot_module.TEMPERATURE_EVIDENCE_CONTRACT
+    assert good["weekly_max_c"] == 26 and good["thermal_midpoint_c"] == 19
+    assert "Температура держится в диапазоне 20–26°C" in render(p)
+    bad = deepcopy(p)
+    bad["daily"]["temperature_2m_max"] = [68] * 7
+    bad["daily_units"]["temperature_2m_max"] = "°F"
+    bad["daily"]["weathercode"][0] = 66
+    bad["daily"]["wind_gusts_10m_max"][0] = 25
+    text, cand = assert_no_thermal(bad)
+    assert "68°C" not in text and "ледяной дождь" in text and "штормовые порывы до 25 м/с" in text
+    assert "при опасных явлениях отложить прогулки и выходы на воду" in text
+    assert cand["max_gust_ms"] == 25
+    assert "мин. 12°C" in next(row for row in text.splitlines() if row.startswith("06.07 — "))
+
+    for raw in (None, True, "20", float("nan"), float("inf"), 10**400, -274, 0):
+        bad = deepcopy(p)
+        bad["daily"]["temperature_2m_max"][0] = raw
+        assert_no_thermal(bad)
+    for mode in ("missing_units", "source_conflict", "normalized_conflict", "short",
+                 "date_alias", "requested_range", "duplicate"):
+        bad = deepcopy(p)
+        if mode == "missing_units":
+            bad["daily_units"] = {}
+            bad["_weekly_meta"]["source_daily_units"] = {}
+        elif mode == "source_conflict":
+            bad["_weekly_meta"]["source_daily_units"]["temperature_2m_min"] = "°F"
+        elif mode == "normalized_conflict":
+            bad["_weekly_meta"]["normalized_units"]["temperature"] = "kelvin"
+        elif mode == "short":
+            bad["daily"]["temperature_2m_min"].pop()
+        elif mode == "date_alias":
+            bad["daily"]["date"] = list(reversed(bad["daily"]["time"]))
+        elif mode == "requested_range":
+            bad["_weekly_meta"]["requested_start"] = "2026-07-05"
+        elif mode == "duplicate":
+            bad["daily"]["time"][1] = bad["daily"]["time"][0] + "T12:00"
+        assert_no_thermal(bad)
+
+    source_only = deepcopy(p)
+    source_only.pop("daily_units")
+    assert snapshot(source_only)["thermal_midpoint_c"] == good["thermal_midpoint_c"]
+    zero = deepcopy(p)
+    zero["daily"]["temperature_2m_min"][0] = 0
+    assert snapshot(zero)["weekly_min_c"] == 0
+    assert "мин. 0°C" in render(zero)
+
+    prev = _auth(_previous_candidate())
+    current = _snapshot_candidate_fixture(temp_shift=2.0, rainy_days=4)
+    assert snapshot_module.derive_delta(current, prev, region="kld")["temperature"]["direction"] == "warmer"
+    for updates in ({"temperature_evidence_contract": None},
+                    {"temperature_evidence_contract": "legacy"},
+                    {"thermal_midpoint_c": 68}, {"weekly_min_c": 100},
+                    {"mean_daily_low_c": None}):
+        for now, then in ((dict(current, **updates), prev), (current, dict(prev, **updates))):
+            delta = snapshot_module.derive_delta(now, then, region="kld")
+            assert "temperature" not in delta and delta["rain"]["direction"] == "wetter", delta
+    legacy = dict(prev)
+    legacy.pop("temperature_evidence_contract")
+    assert snapshot_module.validate_snapshot(legacy, region="kld")
+    assert "temperature" not in snapshot_module.derive_delta(current, legacy, region="kld")
+
+
+def test_weekly_temperature_numerical_stability() -> None:
+    from datetime import timedelta
+    from math import isfinite, nextafter
+    from sys import float_info
+
+    start = date(2026, 7, 6)
+
+    def build(pairs, *, previous=False):
+        week = start - timedelta(days=7) if previous else start
+        rows = _snapshot_days_fixture(rainy_days=2 if previous else 4,
+                                     windy_days=2 if previous else 4)
+        for i, (row, (hi, lo)) in enumerate(zip(rows, pairs)):
+            row.update(date=(week + timedelta(days=i)).isoformat(), tmax=hi, tmin=lo)
+        return snapshot_module.build_snapshot_candidate(
+            region="kld", week_start=week, weather_days=rows,
+            weather_coverage_days=7, weather_coverage_complete=True,
+            sea_temps=[18.0 if previous else 20.0]*len(weekly_module.SEA_POINTS),
+            expected_sea_samples=len(weekly_module.SEA_POINTS),
+            wind_evidence_contract=snapshot_module.WIND_EVIDENCE_CONTRACT,
+            temperature_evidence_contract=snapshot_module.TEMPERATURE_EVIDENCE_CONTRACT)
+
+    tiny = nextafter(0.0, 1.0)
+    for hi, lo, midpoint in ((20.0, 12.0, 16.0), (0.3, 0.1, 0.2),
+                             (-1.5, -12.5, -7.0), (float_info.max, float_info.max, float_info.max),
+                             (tiny, tiny, tiny)):
+        candidate = build([(hi, lo)] * 7)
+        assert candidate["temperature_evidence_contract"] == snapshot_module.TEMPERATURE_EVIDENCE_CONTRACT
+        assert candidate["mean_daily_low_c"] == lo and candidate["mean_daily_high_c"] == hi, candidate
+        assert candidate["thermal_midpoint_c"] == midpoint, candidate
+        assert snapshot_module._validated_temperature_delta_input(candidate) == midpoint
+
+    varied = build([(10.0 + i / 2, -3.0 + i / 2) for i in range(7)])
+    assert varied["mean_daily_low_c"] == -1.5 and varied["mean_daily_high_c"] == 11.5
+    assert varied["thermal_midpoint_c"] == 5.0
+    huge = build([(float_info.max, 0.0)] * 7)
+    assert isfinite(huge["thermal_midpoint_c"])
+    assert snapshot_module._validated_temperature_delta_input(huge) == float_info.max / 2
+
+    # Decimal threshold, exact boundary and one representable step below it.
+    for now, then, expected in (
+        (2.0, 0.0, "warmer"), (-2.0, 0.0, "colder"),
+        (2.3, 0.3, "warmer"), (0.3, 2.3, "colder"),
+        (-0.5, -2.5, "warmer"), (-2.5, -0.5, "colder"),
+        (nextafter(2.0, 0.0), 0.0, None), (nextafter(-2.0, 0.0), 0.0, None),
+        (1.5, -nextafter(0.5, 0.0), None), (-1.5, nextafter(0.5, 0.0), None),
+    ):
+        cur, prev = build([(now, now)] * 7), _auth(build([(then, then)] * 7, previous=True))
+        delta = snapshot_module.derive_delta(cur, prev, region="kld")
+        assert delta.get("temperature", {}).get("direction") == expected, (now, then, delta)
+        if expected is not None:
+            assert abs(delta["temperature"]["delta"]) == 2.0
+        assert set(delta) - {"temperature"} == {"rain", "wind", "sea"}, delta
+
+    prev = _auth(build([(12.0, 8.0)] * 7, previous=True))
+    for raw in (None, float("inf"), float("nan"), 10**400, True, "20", -274.0, 0.0):
+        current = build([(20.0, 12.0)] * 6 + [(raw, 12.0)])
+        assert "temperature_evidence_contract" not in current
+        assert all(current[key] is None for key in ("weekly_min_c", "weekly_max_c",
+            "mean_daily_low_c", "mean_daily_high_c", "thermal_midpoint_c")), current
+        assert set(snapshot_module.derive_delta(current, prev, region="kld")) == {"rain", "wind", "sea"}
+
+
 def main() -> None:
     checks = (
         test_weekly_snapshot_serialization_and_validation,
@@ -624,6 +894,9 @@ def main() -> None:
         test_weekly_synthetic_current_fallback_is_not_seven_day_coverage,
         test_weekly_openweather_code_system_is_not_accepted_as_wmo,
         test_weekly_forecast_structure_without_optional_config,
+        test_weekly_e4_dated_editorial_projection,
+        test_weekly_shared_temperature_evidence,
+        test_weekly_temperature_numerical_stability,
         test_weekly_forecast_includes_curated_astro_events,
         test_weekly_cover_is_high_contrast_factual_projection,
         test_weekly_send_orders_text_before_cover_without_network,

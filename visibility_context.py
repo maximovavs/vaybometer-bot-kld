@@ -13,6 +13,7 @@ from datetime import date as Date, datetime, timedelta
 import math
 from typing import Any, Mapping, Optional
 from zoneinfo import ZoneInfo
+from kld_weather_payload import HOURLY, WMO, aligned_values, hourly_axis
 
 
 DENSE_FOG_MAX_M = 500.0
@@ -276,48 +277,37 @@ def _record_from_mapping(data: Mapping[str, Any], *, source: str) -> dict[str, A
     }
 
 
-def _hourly_value(hourly: Mapping[str, Any], key: str, index: int) -> Any:
-    values = hourly.get(key)
-    if not isinstance(values, list) or index < 0 or index >= len(values):
-        return None
-    return values[index]
-
-
 def _morning_records(
     payload: Mapping[str, Any],
     *,
     target: Date,
     tz_name: str,
 ) -> list[dict[str, Any]]:
-    hourly = payload.get("hourly") if isinstance(payload.get("hourly"), Mapping) else {}
-    times = hourly.get("time_local") or hourly.get("time") or []
-    source_tz = payload.get("timezone") or payload.get("timezone_abbreviation") or tz_name
-    records: list[dict[str, Any]] = []
-    if not isinstance(times, list):
-        return records
-    for index, raw_time in enumerate(times):
-        local_dt = _local_datetime(raw_time, tz_name, source_tz)
-        if local_dt is None or local_dt.date() != target or not (MORNING_HOUR_FROM <= local_dt.hour <= MORNING_HOUR_TO):
+    data = dict(payload)
+    axis = hourly_axis(data, default_tz=tz_name)
+    hourly = data.get("hourly") or {}
+    if not axis:
+        return []
+    raw = hourly.get("time") if "time" in hourly else hourly.get("time_local")
+    fields = {k: aligned_values(data, "hourly", HOURLY[k]) for k in
+              ("visibility", "humidity", "temperature", "dew_point", "code")}
+    zone = ZoneInfo(tz_name)
+    records = []
+    for i, stamp in enumerate(axis):
+        if stamp is None:
             continue
-        records.append(
-            _record_from_mapping(
-                {
-                    "visibility": _hourly_value(hourly, "visibility", index),
-                    "relative_humidity_2m": _hourly_value(hourly, "relative_humidity_2m", index),
-                    "temperature_2m": _hourly_value(hourly, "temperature_2m", index),
-                    "dew_point_2m": _first_present(
-                        _hourly_value(hourly, "dew_point_2m", index),
-                        _hourly_value(hourly, "dewpoint_2m", index),
-                    ),
-                    "weather_code": _first_present(
-                        _hourly_value(hourly, "weather_code", index),
-                        _hourly_value(hourly, "weathercode", index),
-                    ),
-                    "time": raw_time,
-                },
-                source="hourly_morning",
-            )
-        )
+        local = stamp.astimezone(zone)
+        if local.date() != target or not (MORNING_HOUR_FROM <= local.hour <= MORNING_HOUR_TO):
+            continue
+        code = fields["code"][i]
+        records.append(_record_from_mapping({
+            "visibility": fields["visibility"][i],
+            "relative_humidity_2m": fields["humidity"][i],
+            "temperature_2m": fields["temperature"][i],
+            "dew_point_2m": fields["dew_point"][i],
+            "weather_code": int(code) if code in WMO else None,
+            "time": raw[i],
+        }, source="hourly_morning"))
     return records
 
 
@@ -348,6 +338,9 @@ def get_kld_visibility_context(
     payload = weather_data if isinstance(weather_data, Mapping) else {}
     target = _target_date_value(target_date, post_type, tz)
     current_data = payload.get("current") if isinstance(payload.get("current"), Mapping) else {}
+    current_stamp = _local_datetime(current_data.get("time"), tz, payload.get("timezone") or tz)
+    if current_stamp is None or current_stamp.date() != target:
+        current_data = {}
     current_record = _record_from_mapping(current_data, source="current")
     morning_records = _morning_records(payload, target=target, tz_name=tz)
 

@@ -17,7 +17,8 @@ def payload(days=7):
         "weathercode": [3] * days, "precipitation_probability_max": [10] * days,
     }, "daily_units": {"wind_speed_10m_max": "m/s", "wind_gusts_10m_max": "m/s"},
         "_weekly_meta": {"coverage_complete": days == 7, "weather_code_system": "wmo",
-                         "normalized_units": {"wind_speed": "m/s", "precipitation": "mm"}}}
+                         "source_daily_units": {"temperature_2m_max": "°C", "temperature_2m_min": "°C"},
+                         "normalized_units": {"wind_speed": "m/s", "precipitation": "mm", "temperature": "celsius"}}}
 
 
 def render(p):
