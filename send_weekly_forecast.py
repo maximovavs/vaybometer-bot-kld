@@ -1096,10 +1096,14 @@ async def _send(
         if cycle is not None:
             cycle.require_open()
         cover=render_weekly_cover(text,start=start,output_path=Path("weekly_cover.png"))
+        caption = f"Вайб недели: {_fmt_week_range(start)}"
+        if cover.get("archive_photo") is True:
+            caption += (f"\nАрхивное фото (кадрирование и оформление): {cover['archive_credit']}"
+                        f"\n{cover['archive_source_url']}\nАдаптация фото: {cover['archive_license_url']}")
         with Path(cover["path"]).open("rb") as photo:
             if cycle is not None:
                 cycle.require_open()
-            await bot.send_photo(chat_id=destination,photo=photo,caption=f"Вайб недели: {_fmt_week_range(start)}")
+            await bot.send_photo(chat_id=destination,photo=photo,caption=caption)
     except Exception as exc:
         print(f"Weekly cover unavailable; text already sent: {type(exc).__name__}: {exc}",file=sys.stderr)
     return message_id if isinstance(message_id,int) and not isinstance(message_id,bool) else None
