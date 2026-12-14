@@ -1,0 +1,28 @@
+name: KLD schedule timing shadow 2026-12-16 to 17
+on:
+  schedule:
+    - cron: '50 4 16-17 12 *'
+      timezone: Europe/Kaliningrad
+    - cron: '50 2 16-17 12 *'
+    - cron: '50 9 16-17 12 *'
+      timezone: Europe/Kaliningrad
+    - cron: '50 7 16-17 12 *'
+    - cron: '50 13 16-17 12 *'
+      timezone: Europe/Kaliningrad
+    - cron: '50 11 16-17 12 *'
+permissions: {}
+jobs:
+  timestamp:
+    if: github.event_name == 'schedule' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - name: Record clock only
+        shell: bash
+        env:
+          SCHEDULE_PATTERN: ${{ github.event.schedule }}
+        run: |
+          set -euo pipefail
+          day=$(TZ=Europe/Kaliningrad date +%F)
+          case "$day" in 2026-12-16|2026-12-17) ;; *) exit 0 ;; esac
+          printf 'trigger=%s utc=%s local=%s\n' "$SCHEDULE_PATTERN" "$(date -u +%FT%TZ)" "$(TZ=Europe/Kaliningrad date +%FT%T%:z)"
