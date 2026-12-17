@@ -243,7 +243,8 @@
     "kld_night_01",
     "kld_frost_01",
     "kld_slush_01",
-    "kld_winter_clear_01"
+    "kld_winter_clear_01",
+    "kld_kant_cathedral_winter_mixed_01"
   ],
   "scenario_pools": {
     "clear": [
@@ -295,7 +296,8 @@
     ],
     "winter_clear": [
       "kld_winter_clear_01"
-    ]
+    ],
+    "winter_partly_cloudy": ["kld_kant_cathedral_winter_mixed_01"]
   },
   "overlay_geometry": {
     "kld_clear_01": {
@@ -406,11 +408,35 @@
       "date_safe": [490, 160, 642, 207],
       "facts_panel": [36, 872, 715, 1218],
       "facts_safe": [78, 918, 670, 1178]
+    },
+    "kld_kant_cathedral_winter_mixed_01": {
+      "title_panel": [0, 141, 1080, 253],
+      "title_safe": [46, 148, 859, 213],
+      "date_safe": [905, 153, 1034, 224],
+      "facts_panel": [0, 910, 1080, 1230],
+      "facts_safe": [50, 935, 1030, 1106]
     }
   },
   "night_rule": "night asset requires explicit visual_period=night",
   "slush_rule": "mixed snow/rain or snow/drizzle plus near-freezing temperature evidence",
   "truth_rule": "background illustrates only source-backed weather state and never creates a claim",
   "rotation_rule": "eligible pool -> deterministic asset -> existing perceptual dedup",
-  "atlas_lossless": true
+  "atlas_lossless": true,
+  "archive_assets": {
+    "kld_kant_cathedral_winter_mixed_01": {
+      "file": "kld_kant_cathedral_winter_mixed_01.jpg",
+      "sha256": "dfe575b0dfafef4197ee4588a9219fd3915538ff5516d195c9ad4208f8c0fba4",
+      "original_sha256": "8b48b114ab02904344ceb5894acd81c1a333ccd9b0489554a1bed0587ef5b5df",
+      "title": "Кафедральный собор на острове Канта, город Калининград",
+      "author": "Valentina Dyptan",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "source_url": "https://commons.wikimedia.org/wiki/File:%D0%9A%D0%B0%D1%84%D0%B5%D0%B4%D1%80%D0%B0%D0%BB%D1%8C%D0%BD%D1%8B%D0%B9_%D1%81%D0%BE%D0%B1%D0%BE%D1%80_%D0%BD%D0%B0_%D0%BE%D1%81%D1%82%D1%80%D0%BE%D0%B2%D0%B5_%D0%9A%D0%B0%D0%BD%D1%82%D0%B0,_%D0%B3%D0%BE%D1%80%D0%BE%D0%B4_%D0%9A%D0%B0%D0%BB%D0%B8%D0%BD%D0%B8%D0%BD%D0%B3%D1%80%D0%B0%D0%B4.jpg",
+      "original_url": "https://upload.wikimedia.org/wikipedia/commons/9/9d/%D0%9A%D0%B0%D1%84%D0%B5%D0%B4%D1%80%D0%B0%D0%BB%D1%8C%D0%BD%D1%8B%D0%B9_%D1%81%D0%BE%D0%B1%D0%BE%D1%80_%D0%BD%D0%B0_%D0%BE%D1%81%D1%82%D1%80%D0%BE%D0%B2%D0%B5_%D0%9A%D0%B0%D0%BD%D1%82%D0%B0%2C_%D0%B3%D0%BE%D1%80%D0%BE%D0%B4_%D0%9A%D0%B0%D0%BB%D0%B8%D0%BD%D0%B8%D0%BD%D0%B3%D1%80%D0%B0%D0%B4.jpg",
+      "capture_date": "2020-12-09",
+      "changes": "Кадрирование (85, 0, 1793, 2135), масштабирование 1080×1350; превью с текстовым оформлением.",
+      "on_image_label": "Архивное фото: Valentina Dyptan · CC BY-SA 4.0",
+      "on_image_adaptation": "Остров Канта, Калининград · кадрировано"
+    }
+  }
 }

@@ -6,6 +6,7 @@ import io
 import json
 import math
 import re
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -245,6 +246,29 @@ def scenario_for_metadata(
         )
     ):
         return "winter_clear"
+    # Archival daytime scene: require the structured mixed-cloud state and
+    # positive temperatures; never infer dryness from absent evidence.
+    if (
+        mode == "morning"
+        and period in {"", "day", "daylight", "morning"}
+        and month in {12, 1, 2, 3}
+        and weather.get("weather_main") == "partly_cloudy"
+        and weather.get("precipitation_display") == "none"
+        and "погодные данные неполные" not in source_text.casefold()
+        and not any(weather.get(flag) for flag in (
+            "hazard_reasons", "wind_hazard", "rain", "drizzle", "snow",
+            "fog", "dust", "dust_haze", "thunderstorm", "freezing_rain",
+            "storm", "storm_gust",
+        ))
+        and all(type(value) in (int, float) and 0 < value < math.inf
+                for value in (temp_max, temp_min))
+    ):
+        try:
+            datetime.strptime(str(metadata.get("date") or ""), "%d.%m.%Y")
+        except ValueError:
+            pass
+        else:
+            return "winter_partly_cloudy"
     if weather_main == "clear":
         return "clear"
     raise RuntimeError("KLD curated background unavailable: no compatible scenario")
@@ -418,8 +442,27 @@ def render_curated_cover(
             raise RuntimeError(
                 f"KLD curated asset {asset_id!r} is not eligible for scenario {scenario!r}"
             )
-    atlas = _load_atlas()
-    image = atlas.crop(_asset_box(asset_id)).resize(OUTPUT_SIZE, Image.Resampling.LANCZOS)
+    archive = _MANIFEST.get("archive_assets", {}).get(asset_id)
+    if archive:
+        raw = (ASSET_ROOT / archive["file"]).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != archive["sha256"]:
+            raise RuntimeError(f"KLD archive background hash mismatch for {asset_id}")
+        with Image.open(io.BytesIO(raw)) as photo:
+            if photo.size != OUTPUT_SIZE:
+                raise RuntimeError(f"KLD archive background size mismatch for {asset_id}")
+            image = photo.convert("RGB")
+        # Photo remains untouched in the central area; shade only the text zones.
+        shade = Image.new("RGBA", OUTPUT_SIZE)
+        shade_draw = ImageDraw.Draw(shade)
+        for y in range(309):
+            opacity = round(212 * min(1.0, (309 - y) / 58))
+            shade_draw.line((0, y, 1080, y), fill=(8, 18, 30, opacity))
+        for y in range(900, 1350):
+            shade_draw.line((0, y, 1080, y), fill=(8, 18, 30, min(226, round(226 * (y - 900) / 150))))
+        image = Image.alpha_composite(image.convert("RGBA"), shade).convert("RGB")
+    else:
+        atlas = _load_atlas()
+        image = atlas.crop(_asset_box(asset_id)).resize(OUTPUT_SIZE, Image.Resampling.LANCZOS)
     draw = ImageDraw.Draw(image)
 
     geometry = _OVERLAY_GEOMETRY[asset_id]
@@ -476,6 +519,19 @@ def render_curated_cover(
         clean_facts,
         facts_safe,
     )
+    if archive and any(
+        " ".join(lines) != " ".join(fact.split())
+        for fact, lines in zip(clean_facts, wrapped_facts)
+    ):
+        raise RuntimeError("KLD archive background would truncate forecast facts")
+    archive_credit_layout: list[dict[str, Any]] = []
+    if archive:
+        credit_font = _font(23)
+        for y_credit, key in ((1138, "on_image_label"), (1170, "on_image_adaptation")):
+            credit = archive[key]
+            credit_bbox = draw.textbbox((50, y_credit), credit, font=credit_font)
+            archive_credit_layout.append({"text": credit, "bbox": list(credit_bbox)})
+            draw.text((50, y_credit), credit, font=credit_font, fill=(250, 252, 250))
     y = facts_safe[1] + max(0, (facts_safe[3] - facts_safe[1] - total_height) // 2)
     layout: list[dict[str, Any]] = []
     facts = list(metadata.get("facts") or [])[:3]
@@ -510,6 +566,19 @@ def render_curated_cover(
         )
         if fact_index + 1 < len(wrapped_facts):
             y += fact_gap
+
+    if archive:
+        # Keep critical pixels inside a conservative central 1:1 crop, with
+        # margins for glyph strokes; never repack by clipping text.
+        square_safe = (42, 144, 1038, 1206)
+        bboxes = [title_bbox, branding_bbox, date_bbox]
+        bboxes.extend(credit["bbox"] for credit in archive_credit_layout)
+        bboxes.extend(bbox for block in layout for bbox in block["bboxes"])
+        if any(bbox is None or not (
+            square_safe[0] <= bbox[0] < bbox[2] <= square_safe[2]
+            and square_safe[1] <= bbox[1] < bbox[3] <= square_safe[3]
+        ) for bbox in bboxes):
+            raise RuntimeError("KLD archive overlay escapes centered square safe area")
 
     weather = metadata.get("weather") if isinstance(metadata.get("weather"), Mapping) else {}
     result = dict(metadata)
@@ -551,6 +620,10 @@ def render_curated_cover(
             "lightning_graphics": bool(weather.get("thunderstorm")),
         }
     )
+    if archive:
+        result["archive_attribution"] = dict(archive)
+        result["archive_credit_layout"] = archive_credit_layout
+
     cache_payload = {
         "catalog_version": CATALOG_VERSION,
         "asset_id": asset_id,
@@ -582,6 +655,8 @@ def render_curated_cover(
     info.add_text("drizzle_graphics", str(result["drizzle_graphics"]).lower())
     info.add_text("snow_graphics", str(result["snow_graphics"]).lower())
     info.add_text("lightning_graphics", str(result["lightning_graphics"]).lower())
+    if archive:
+        info.add_text("archive_attribution", json.dumps(archive, ensure_ascii=False))
     info.add_text("canvas", "1080x1350")
     image.save(temporary, format="PNG", compress_level=6, pnginfo=info)
     temporary.replace(output)
