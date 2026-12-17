@@ -69,10 +69,44 @@ class CuratedWeatherTruth(unittest.TestCase):
             {"weather_main": "clear", "dust_haze": True},
             {"weather_main": "clear", "actual_precipitation": True},
             {"weather_main": "clear", "precipitation_display": "unrecognized"},
-            {"weather_main": "partly_cloudy"},
         ):
             with self.subTest(weather=weather):
                 self.assert_aborts_before_atlas(metadata(weather))
+
+        mixed = {"weather_main": "partly_cloudy"}
+        incompatible = (
+            ("summer", metadata(mixed, day="12.07.2026"), "", "morning"),
+            ("evening", metadata(mixed), "", "evening"),
+            ("twilight", metadata(mixed, period="twilight"), "", "morning"),
+            ("unconfirmed sky", metadata({"weather_main": "unknown"}), "переменная облачность возможна", "morning"),
+            ("missing date", metadata(mixed, day=""), "", "morning"),
+            ("missing day temperature", metadata(mixed, temps=(None, 1)), "", "morning"),
+            ("missing night temperature", metadata(mixed, temps=(6, None)), "", "morning"),
+            ("incomplete forecast", metadata(mixed), "Погодные данные неполные.", "morning"),
+            ("missing precipitation evidence", metadata({**mixed, "precipitation_display": None}), "", "morning"),
+            ("unclassified precipitation", metadata({**mixed, "actual_precipitation": True}), "", "morning"),
+            ("hazard warning", metadata({**mixed, "hazard_reasons": ["гроза"]}), "", "morning"),
+        )
+        for label, meta, text, mode in incompatible:
+            with self.subTest(case=label):
+                self.assert_aborts_before_atlas(meta, text, mode)
+
+    def test_winter_partly_cloudy_preserves_special_weather_priority(self):
+        for weather, period, expected in (
+            ({"precipitation_display": "rain"}, "", "rain_day"),
+            ({"precipitation_display": "snow"}, "", "snow"),
+            ({"precipitation_display": "snow", "strong_wind": True}, "", "heavy_snow"),
+            ({"precipitation_display": "mixed_snow_rain"}, "", "slush"),
+            ({"fog": True}, "", "fog"),
+            ({"thunderstorm": True}, "", "strong_wind"),
+            ({}, "night", "night"),
+        ):
+            with self.subTest(expected=expected):
+                meta = metadata({"weather_main": "partly_cloudy", **weather}, period=period)
+                scenario, asset_id, pool = curated.select_asset(meta, post_type="morning")
+                self.assertEqual(scenario, expected)
+                self.assertIn(asset_id, pool)
+                self.assertNotIn("kld_kant_cathedral_winter_mixed_01", pool)
 
     def test_confirmed_cloudy_without_editorial_text(self):
         self.assertEqual(curated.select_asset(metadata({"weather_main": "cloudy"}), post_type="morning")[0], "winter_overcast")
@@ -90,6 +124,7 @@ class CuratedWeatherTruth(unittest.TestCase):
             ("sunset", {"weather_main": "clear"}, "12.07.2026", (20, 12), "evening", "ясно; закат", ""),
             ("overcast", {"weather_main": "cloudy"}, "12.07.2026", (20, 12), "morning", "облачно", ""),
             ("winter_overcast", {"weather_main": "cloudy"}, "12.12.2026", (6, 1), "morning", "пасмурно", ""),
+            ("winter_partly_cloudy", {"weather_main": "partly_cloudy"}, "19.12.2026", (6, 3), "morning", "переменная облачность", ""),
             ("rain_day", {"precipitation_display": "rain"}, "12.12.2026", (None, None), "morning", "дождь", ""),
             ("rain_evening", {"precipitation_display": "drizzle"}, "12.12.2026", (None, None), "evening", "морось", ""),
             ("fog", {"fog": True}, "12.12.2026", (None, None), "morning", "туман", ""),
