@@ -641,6 +641,15 @@ def validate_kld_cover_semantics(
                 errors.append("winter clear scenario mismatch")
             if cover_metadata.get("curated_asset_id") not in pool:
                 errors.append("winter clear asset mismatch")
+        if (
+            scenario == "winter_partly_cloudy"
+            or cover_metadata.get("curated_scenario") == "winter_partly_cloudy"
+            or cover_metadata.get("curated_asset_id") == "kld_kant_cathedral_winter_mixed_01"
+        ):
+            if cover_metadata.get("curated_scenario") != scenario:
+                errors.append("winter partly cloudy scenario mismatch")
+            if cover_metadata.get("curated_asset_id") not in pool:
+                errors.append("winter partly cloudy asset mismatch")
     else:
         if any(key in cover_metadata for key in ("curated_scenario", "curated_asset_id", "curated_pool")):
             errors.append("curated metadata is not valid for AI presentation")

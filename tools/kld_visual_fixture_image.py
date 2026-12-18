@@ -380,6 +380,34 @@ def _caption(args: argparse.Namespace, metadata: Mapping[str, Any]) -> str:
         str(metadata.get("scene_family") or "")
     )
 
+def _publication_caption(args: argparse.Namespace, metadata: Mapping[str, Any]) -> str:
+    caption = _caption(args, metadata)
+    archive = metadata.get("archive_attribution")
+    if not (metadata.get("archive_credit_required") or archive is not None):
+        return caption
+    if not isinstance(archive, Mapping):
+        raise ValueError("KLD archive attribution missing")
+    author, source, license_name, license_url, changes = (
+        archive.get(key) for key in ("author", "source_url", "license", "license_url", "changes")
+    )
+    if any(not isinstance(value, str) or not value.strip()
+           or any(ord(char) < 32 for char in value)
+           for value in (author, source, license_name, license_url, changes)):
+        raise ValueError("KLD archive attribution incomplete or invalid")
+    if (any(char.isspace() for url in (source, license_url) for char in url)
+            or not source.startswith("https://commons.wikimedia.org/wiki/File:")
+            or not license_url.startswith("https://creativecommons.org/licenses/")):
+        raise ValueError("KLD archive attribution links invalid")
+    result = (
+        f"{caption}\n\nАрхивное фото: {author}\n"
+        f"Источник: {source}\nЛицензия: {license_name} · {license_url}\nИзменения: {changes}"
+    )
+    # Fail closed, never truncate credit or the explicit weather caption.
+    if len(result.encode("utf-16-le")) // 2 > 1024:
+        raise ValueError("KLD archive caption exceeds Telegram limit")
+    return result
+
+
 def _sha256_file(path: str | Path) -> str:
     image_path = Path(path)
     if not image_path.exists():
@@ -430,7 +458,7 @@ def _send_and_record(
     if cycle is not None:
         cycle.require_metadata(metadata)
     try:
-        message_id = send_photo(image_path, _caption(args, metadata), chat_id_override=args.chat_id)
+        message_id = send_photo(image_path, _publication_caption(args, metadata), chat_id_override=args.chat_id)
     except Exception as exc:
         error = _error_payload(exc)
         outcome.update(
@@ -1045,13 +1073,21 @@ def execute_image_delivery(
         return cover_metadata, cover_validation, cover_duplicate, cover_dedup
 
     def _publish_local_cover() -> dict[str, Any]:
-        cover_history_metadata = {
+        cover_history_metadata: dict[str, Any] = {
             "forecast_date": metadata["forecast_date"],
             "target_date": metadata["target_date"],
             "scene_family": "local_informative_cover",
             "composition": "branded_weather_card",
             "prompt_version": LOCAL_COVER_RENDERER_VERSION,
         }
+        selected_cover = outcome.get("cover_metadata")
+        if isinstance(selected_cover, Mapping):
+            cover_history_metadata["archive_credit_required"] = (
+                selected_cover.get("curated_scenario") == "winter_partly_cloudy"
+                or selected_cover.get("curated_asset_id") == "kld_kant_cathedral_winter_mixed_01"
+            )
+            if "archive_attribution" in selected_cover:
+                cover_history_metadata["archive_attribution"] = selected_cover["archive_attribution"]
         print(f"Using KLD local informative cover: {cover_path}")
         return _send_and_record(
             args=args,
