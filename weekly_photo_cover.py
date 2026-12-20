@@ -473,7 +473,7 @@ def render_photo_cover(text: str, *, start: date, output_path: str | Path, regio
     for k, v in metadata.items():
         info.add_text(k, str(v))
     image.save(output, format="PNG", pnginfo=info, optimize=True)
-    return dict(metadata, path=str(output), width=WIDTH, height=HEIGHT)
+    return dict(metadata, path=str(output), width=WIDTH, height=HEIGHT, asset=asset.name)
 
 
 __all__ = ["PHOTO_RENDERER_VERSION", "render_photo_cover"]

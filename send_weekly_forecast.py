@@ -1103,7 +1103,23 @@ async def _send(
         with Path(cover["path"]).open("rb") as photo:
             if cycle is not None:
                 cycle.require_open()
-            await bot.send_photo(chat_id=destination,photo=photo,caption=caption)
+            photo_message = await bot.send_photo(chat_id=destination,photo=photo,caption=caption)
+        photo_message_id = getattr(photo_message, "message_id", None)
+        if type(photo_message_id) is int and photo_message_id > 0:
+            print("KLD_WEEKLY_PHOTO_RECEIPT: " + json.dumps({
+                "week_start": start.isoformat(),
+                "message_id": photo_message_id,
+                "renderer_version": cover.get("renderer_version"),
+                "variant": cover.get("variant"),
+                "asset": cover.get("asset"),
+                "asset_sha256": cover.get("asset_sha256"),
+                "archive_photo": cover.get("archive_photo") is True,
+                "archive_credit": cover.get("archive_credit"),
+                "archive_source_url": cover.get("archive_source_url"),
+                "archive_license_url": cover.get("archive_license_url"),
+            }, ensure_ascii=False))
+        else:
+            print("KLD_WEEKLY_PHOTO_UNCONFIRMED: no valid Telegram message_id; not retrying", file=sys.stderr)
     except Exception as exc:
         print(f"Weekly cover unavailable; text already sent: {type(exc).__name__}: {exc}",file=sys.stderr)
     return message_id if isinstance(message_id,int) and not isinstance(message_id,bool) else None
