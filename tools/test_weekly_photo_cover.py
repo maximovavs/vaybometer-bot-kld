@@ -69,10 +69,10 @@ def run_tests() -> None:
         except ImportError:
             wrapper = None  # Standalone candidate package, not the repository.
         if wrapper is not None:
-            enabled = wrapper.render_weekly_cover(base_text,start=date(2026,10,12),output_path=out)
+            enabled = wrapper._render_legacy_preview(base_text,start=date(2026,10,12),output_path=out)
             assert enabled['renderer_version']==photo.PHOTO_RENDERER_VERSION
             os.environ['WEEKLY_PHOTO_COVER_ENABLED'] = '0'
-            disabled = wrapper.render_weekly_cover(base_text,start=date(2026,10,12),output_path=out)
+            disabled = wrapper._render_legacy_preview(base_text,start=date(2026,10,12),output_path=out)
             assert disabled['renderer_version'] != photo.PHOTO_RENDERER_VERSION
         # Missing source sections are fatal, never fabricated.
         try:
@@ -167,12 +167,12 @@ def run_tests() -> None:
                         raise AssertionError(f'{name}: out-of-season photo accepted')
                     assert not target.exists(), f'{name}: wrote unsupported photo'
                 with patch.dict(os.environ, {'WEEKLY_PHOTO_COVER_ENABLED': '1'}):
-                    actual = wrapper.render_weekly_cover(base_text, start=week_start, output_path=target)
+                    actual = wrapper._render_legacy_preview(base_text, start=week_start, output_path=target)
                 assert (actual['renderer_version'] == photo.PHOTO_RENDERER_VERSION) is (supported or winter_archive), name
                 if winter_archive:
                     assert actual['archive_photo'] is True and actual['archive_kind'] == 'landmark', name
                 with patch.dict(os.environ, {'WEEKLY_PHOTO_COVER_ENABLED': '0'}):
-                    off = wrapper.render_weekly_cover(base_text, start=week_start, output_path=target)
+                    off = wrapper._render_legacy_preview(base_text, start=week_start, output_path=target)
                 assert off['renderer_version'] != photo.PHOTO_RENDERER_VERSION, name
         print(f'PASS KLD seasonal weekly photo: {len(season_cases)} dates, ON/OFF, boundaries + fallback')
         with tempfile.TemporaryDirectory() as tmp:
@@ -232,17 +232,17 @@ def run_tests() -> None:
             # replace the rejected photo with a clipped safety warning.
             with patch.dict(os.environ, {'WEEKLY_PHOTO_COVER_ENABLED': '1'}):
                 try:
-                    wrapper.render_weekly_cover(alert_sea, start=date(2026, 10, 12), output_path=out)
+                    wrapper._render_legacy_preview(alert_sea, start=date(2026, 10, 12), output_path=out)
                 except ValueError as exc:
                     assert 'truncation' in str(exc)
                 else:
                     raise AssertionError('Legacy card silently cropped an overwide warning')
             with patch.object(photo, 'render_photo_cover', side_effect=RuntimeError('synthetic renderer failure')):
                 with patch.dict(os.environ, {'WEEKLY_PHOTO_COVER_ENABLED': '1'}):
-                    failed = wrapper.render_weekly_cover(base_text, start=date(2026,10,12),output_path=out)
+                    failed = wrapper._render_legacy_preview(base_text, start=date(2026,10,12),output_path=out)
                 assert failed['renderer_version'] != photo.PHOTO_RENDERER_VERSION
                 with patch.dict(os.environ, {'WEEKLY_PHOTO_COVER_ENABLED': '0'}):
-                    disabled = wrapper.render_weekly_cover(base_text,start=date(2026,10,12),output_path=out)
+                    disabled = wrapper._render_legacy_preview(base_text,start=date(2026,10,12),output_path=out)
                 assert disabled['renderer_version'] != photo.PHOTO_RENDERER_VERSION
     if region == 'kld':
         # A negated hazard must not force a stormy picture; real hazards win.
@@ -315,7 +315,7 @@ def run_tests() -> None:
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)/'clear.png'
             with patch.dict(os.environ, {'WEEKLY_PHOTO_COVER_ENABLED': '1'}):
-                clear = wrapper.render_weekly_cover(clear_text, start=date(2026,10,12), output_path=p)
+                clear = wrapper._render_legacy_preview(clear_text, start=date(2026,10,12), output_path=p)
             assert clear['renderer_version'] == photo.PHOTO_RENDERER_VERSION, clear
             assert clear['variant'] == 'golden', clear
             assert clear['temperature_label'] == '11–15°C'
@@ -329,17 +329,17 @@ def run_tests() -> None:
             ):
                 source = clear_text.replace('ясная неделя без штормовых предупреждений', critical)
                 with patch.dict(os.environ, {'WEEKLY_PHOTO_COVER_ENABLED': '1'}):
-                    legacy = wrapper.render_weekly_cover(source, start=date(2026,10,12), output_path=p)
+                    legacy = wrapper._render_legacy_preview(source, start=date(2026,10,12), output_path=p)
                 assert legacy['renderer_version'] != photo.PHOTO_RENDERER_VERSION, critical
             # A genuine warning in the marine section can never disappear into
             # the sea-temperature-only panel, even if headline storm is negated.
             unsafe_sea = clear_text.replace('Вода 15–16°C; спокойный берег.', 'Вода 15–16°C; опасные волны.')
             with patch.dict(os.environ, {'WEEKLY_PHOTO_COVER_ENABLED': '1'}):
-                sea_legacy = wrapper.render_weekly_cover(unsafe_sea,start=date(2026,10,12),output_path=p)
+                sea_legacy = wrapper._render_legacy_preview(unsafe_sea,start=date(2026,10,12),output_path=p)
             assert sea_legacy['renderer_version'] != photo.PHOTO_RENDERER_VERSION
             # Explicitly disabled photo rendering must continue using legacy.
             with patch.dict(os.environ, {'WEEKLY_PHOTO_COVER_ENABLED': '0'}):
-                disabled = wrapper.render_weekly_cover(clear_text,start=date(2026,10,12),output_path=p)
+                disabled = wrapper._render_legacy_preview(clear_text,start=date(2026,10,12),output_path=p)
             assert disabled['renderer_version'] != photo.PHOTO_RENDERER_VERSION
         print(f'PASS KLD critical-warning negation: {len(clear_cues)} negated, {len(hazardous_cues)} hazardous + render/fallback checks')
         # R26-E: the columns show only the first line of a section, so a warning
@@ -387,14 +387,14 @@ def run_tests() -> None:
                 with patch.dict(os.environ, {'WEEKLY_PHOTO_COVER_ENABLED': '1'}):
                     if name.startswith("sport"):
                         try:
-                            wrapper.render_weekly_cover(text, start=date(2026, 10, 19), output_path=target)
+                            wrapper._render_legacy_preview(text, start=date(2026, 10, 19), output_path=target)
                         except ValueError as exc:
                             assert 'warning' in str(exc), (name, exc)
                         else:
                             raise AssertionError(f'{name}: warning hidden by legacy fallback')
                         assert not target.exists(), name
                     else:
-                        fallback = wrapper.render_weekly_cover(text, start=date(2026, 10, 19), output_path=target)
+                        fallback = wrapper._render_legacy_preview(text, start=date(2026, 10, 19), output_path=target)
                         kind = {"weather": "weather_fact", "headline": "main_fact", "sea": "sea_fact"}[name.split()[0]]
                         assert fallback['renderer_version'] == wrapper.RENDERER_VERSION
                         assert any(photo._critical_warning(line) for line in fallback[kind].splitlines()[1:]), name

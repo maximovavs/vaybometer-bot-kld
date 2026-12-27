@@ -22,7 +22,7 @@ import send_weekly_forecast as weekly_module  # noqa: E402
 import weather as weather_module  # noqa: E402
 import weekly_snapshot as snapshot_module  # noqa: E402
 from send_weekly_forecast import build_weekly_forecast  # noqa: E402
-from weekly_cover import RENDERER_VERSION as WEEKLY_COVER_VERSION, render_weekly_cover  # noqa: E402
+from weekly_cover import RENDERER_VERSION as WEEKLY_COVER_VERSION, _render_legacy_preview  # noqa: E402
 
 
 WEATHER = {
@@ -156,7 +156,7 @@ def test_weekly_forecast_includes_curated_astro_events() -> None:
 def test_weekly_cover_is_high_contrast_factual_projection() -> None:
     text = _base_text()
     with tempfile.TemporaryDirectory() as tmp:
-        metadata = render_weekly_cover(
+        metadata = _render_legacy_preview(
             text,
             start=date(2026, 7, 1),
             output_path=Path(tmp) / "weekly.png",

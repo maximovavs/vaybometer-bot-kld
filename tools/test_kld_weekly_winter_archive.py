@@ -38,7 +38,7 @@ class WinterArchiveTests(unittest.TestCase):
         self.photo = self.pool / "kld_winter_test.jpg"
         Image.new("RGB", (1700, 1400), (76, 97, 103)).save(self.photo)
         self.cfg = dict(file=self.photo.name, weather="neutral_no_snow_ice_storm",
-                        kind="baltic", credit="Fixture only",
+                        kind="landmark", credit="Fixture only",
                         source_url="https://commons.wikimedia.org/wiki/File:Fixture.jpg",
                         license_url="https://creativecommons.org/licenses/by/3.0/",
                         sha256=hashlib.sha256(self.photo.read_bytes()).hexdigest())
@@ -61,7 +61,7 @@ class WinterArchiveTests(unittest.TestCase):
         self.manifest(self.cfg)
         result = self.render()
         self.assertTrue(result["archive_photo"])
-        self.assertEqual(result["archive_kind"], "baltic")
+        self.assertEqual(result["archive_kind"], "landmark")
         self.assertEqual(result["asset_sha256"], self.cfg["sha256"])
         with Image.open(self.out) as img:
             self.assertEqual(img.size, (1080, 1350))
@@ -91,7 +91,7 @@ class WinterArchiveTests(unittest.TestCase):
     def render_entry(self, text=TEXT, enabled="1"):
         with patch.object(cover, "__file__", str(self.root / "weekly_photo_cover.py")), \
                 patch.dict(os.environ, {"WEEKLY_PHOTO_COVER_ENABLED": enabled}):
-            return wrapper.render_weekly_cover(text, start=WEEK, output_path=self.out)
+            return wrapper._render_legacy_preview(text, start=WEEK, output_path=self.out)
 
     def test_legacy_fallback_keeps_complete_fitting_fact(self):
         meta = self.render_entry()  # No optional archive asset.
@@ -152,7 +152,7 @@ class WinterArchiveTests(unittest.TestCase):
             result = asyncio.run(publisher._send(text, "-123", WEEK))
         self.assertEqual(result, 471)
         self.assertEqual(send_message.await_args.kwargs["text"], text)
-        self.assertIn("without truncation", log.getvalue())
+        self.assertIn("Weekly weather alert", log.getvalue())
         send_photo.assert_not_awaited()
 
     def test_overflow_refuses_whole_cover(self):

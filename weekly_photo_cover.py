@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 WIDTH, HEIGHT = 1080, 1350
-PHOTO_RENDERER_VERSION = "weekly_photo_v1_candidate"
+PHOTO_RENDERER_VERSION = "weekly_photo_v1_candidate_port09_r1"
 ASSETS: dict[str, dict[str, str]] = {
     "cyprus": {
         "neutral": "cy_clouds.jpg", "sunny": "cy_sunny.jpg", "sunset": "cy_sunset.jpg",
@@ -195,7 +195,7 @@ def _fit(draw: Any, content: str, font: Any, width: int, max_lines: int) -> list
                 line = ""
             continue
         if draw.textbbox((0, 0), word, font=font)[2] > width:
-            raise ValueError("Weekly photo fact contains an overwide word; legacy fallback required")
+            raise ValueError("Weekly photo fact contains an overwide word; photo unavailable; text only")
         trial = (line + " " + word).strip()
         if draw.textbbox((0, 0), trial, font=font)[2] <= width:
             line = trial
@@ -206,7 +206,7 @@ def _fit(draw: Any, content: str, font: Any, width: int, max_lines: int) -> list
     if line:
         lines.append(line)
     if len(lines) > max_lines:
-        raise ValueError("Weekly photo fact exceeds glass panel; legacy fallback required")
+        raise ValueError("Weekly photo fact exceeds glass panel; photo unavailable; text only")
     return lines or ["—"]
 
 
@@ -312,7 +312,7 @@ def _kld_winter_photo(root: Path, start: date) -> tuple[Path, dict[str, Any]]:
         if (
             not isinstance(name, str) or not re.fullmatch(r"kld_winter_[a-z0-9_]+\.jpg", name)
             or item.get("weather") != "neutral_no_snow_ice_storm"
-            or item.get("kind") not in {"baltic", "landmark"}
+            or item.get("kind") != "landmark"
             or not isinstance(item.get("sha256"), str) or not re.fullmatch(r"[a-f0-9]{64}", item["sha256"])
             or not isinstance(item.get("credit"), str) or not item["credit"].strip()
             or item.get("license_url") not in {
@@ -427,9 +427,26 @@ def render_photo_cover(text: str, *, start: date, output_path: str | Path, regio
         draw.text((64, 365), notice, font=notice_font, fill=white)
         for i, line in enumerate(_fit(draw, attribution, notice_font, 940, 2)):
             draw.text((64, 395 + i * 27), line, font=notice_font, fill=light)
-        # New archive JPEGs are bare photographs; paint opaque fact panels.
-        for left in _KLD_COLUMN_LEFT:
-            draw.rounded_rectangle((left - 20, panel_top, left + 275, panel_top + 210), radius=24, fill=(19, 34, 45))
+    if provenance:
+        # Keep the photograph prominent. A full-width compact fact panel has
+        # room for the original complete storm warning and temperatures.
+        # All three original values remain intact; never shrink or elide facts.
+        draw.rounded_rectangle((36, 1010, 1044, 1308), radius=24, fill=(19, 34, 45))
+        y = 1030
+        heading_font = _font(19, True)
+        font = _font(24)
+        for heading, value, _ in facts:
+            if heading == "БАЛТИКА СЕЙЧАС":
+                value = sea_fact
+            lines = _fit(draw, value, font, 690, 3)
+            draw.text((64, y), heading, font=heading_font, fill=light)
+            for i, line in enumerate(lines):
+                bounds = draw.textbbox((315, y + i * 30), line, font=font, stroke_width=1)
+                if bounds[3] > 1288 or bounds[2] > 1011:
+                    raise ValueError("Weekly archive fact outside safe zone; text only")
+                draw.text((315, y + i * 30), line, font=font, fill=white)
+            y += max(52, len(lines) * 30 + 13)
+        facts = []
     for index, (heading, value, symbol) in enumerate(facts):
         # Inset all KLD columns past the widest baked-in frame (R12-V).
         # Cyprus remains unchanged; original JPGs and their glass are untouched.

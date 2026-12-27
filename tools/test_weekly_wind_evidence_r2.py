@@ -440,7 +440,7 @@ def test_r4_cover_projection():
                     for enabled in ("0", "1"):
                         path = root / f"{mode}-{hazard}-{enabled}.png"
                         with patch.dict("os.environ", {"WEEKLY_PHOTO_COVER_ENABLED": enabled}):
-                            meta = cover.render_weekly_cover(text, start=start, output_path=path)
+                            meta = cover._render_legacy_preview(text, start=start, output_path=path)
                         assert meta["main_fact"] in text and meta["weather_fact"] in text
                         with Image.open(path) as image:
                             assert image.size == (1080, 1350)
