@@ -82,12 +82,23 @@ def _fit_card(draw: Any, fact: str) -> tuple[Any, list[str], int]:
 
 
 def render_weekly_cover(text: str, *, start: date, output_path: str | Path) -> dict[str, Any]:
+    if os.getenv("WEEKLY_PHOTO_COVER_ENABLED", "0").strip() != "1":
+        raise ValueError("Weekly photo disabled; publishing text only")
+    from weekly_photo_cover import render_photo_cover, _kld_winter_photo_week
+    if not _kld_winter_photo_week(start):
+        raise ValueError("No qualified KLD seasonal landmark photo; text only")
+    # No graphical fallback: only a qualified, credited landmark archive.
+    return render_photo_cover(text, start=start, output_path=output_path, region="kld")
+
+
+def _render_legacy_preview(text: str, *, start: date, output_path: str | Path) -> dict[str, Any]:
+    """Historical illustration for local comparisons only; never called by publisher."""
     if os.getenv("WEEKLY_PHOTO_COVER_ENABLED", "0").strip() == "1":
         try:
             from weekly_photo_cover import render_photo_cover
             return render_photo_cover(text, start=start, output_path=output_path, region="kld")
         except Exception as exc:
-            logging.getLogger(__name__).warning("Weekly photo cover failed; reverting to legacy cover: %s", exc)
+            logging.getLogger(__name__).warning("Historical preview photo failed: %s", exc)
     from PIL import Image, ImageDraw, PngImagePlugin
 
     from weekly_photo_cover import _critical_warning, _section_lines, _sport_warning

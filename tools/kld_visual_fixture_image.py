@@ -714,7 +714,8 @@ def execute_image_delivery(
     p1_capture: Callable[..., Mapping[str, Any]] | None = None,  # explicit offline injection; OFF by default
 ) -> dict[str, Any]:
     """Try two providers, then a validated factual cover, without fatal image-only exits."""
-    if generate_image is None:
+    qualified_only = bool(getattr(args, "qualified_photo_only", False))
+    if generate_image is None and not qualified_only:
         import imagegen
 
         generate_image = imagegen.generate_kld_evening_image
@@ -727,8 +728,8 @@ def execute_image_delivery(
         )
 
     outcome = _base_outcome(post_type=args.post_type)
-    providers = [("pollinations", generate_image)]
-    if secondary_generate_image is not None:
+    providers = [] if qualified_only else [("pollinations", generate_image)]
+    if secondary_generate_image is not None and not qualified_only:
         providers.append(("stable_horde", secondary_generate_image))
     candidates, scene_cooldown, composition_cooldown = _candidate_payloads(
         args=args,
@@ -1036,6 +1037,8 @@ def execute_image_delivery(
             render_kwargs["curated_asset_id"] = requested_asset_id
         cover_metadata = dict(cover_renderer(message, **render_kwargs))
         outcome["cover_metadata"] = cover_metadata
+        if qualified_only and not isinstance(cover_metadata.get("archive_attribution"), Mapping):
+            raise ValueError("No qualified regional landmark archive; text only")
         cover_validation = dict(
             validate_cover(
                 message,
@@ -1135,6 +1138,10 @@ def execute_image_delivery(
 
     first_reason = str(getattr(cover_duplicate, "reason", ""))
     if first_reason not in duplicate_cover_reasons:
+        if qualified_only and not bool(getattr(cover_duplicate, "accepted", False)):
+            outcome.update(result="failed_nonfatal", backend="none", telegram_image_sent=False,
+                           history_recorded=False, error_type="CandidateRejected")
+            return outcome
         return _publish_local_cover()
 
     selected_asset = str(cover_metadata.get("curated_asset_id") or "")
@@ -1228,7 +1235,7 @@ def execute_image_delivery(
         and current_target_date
         and final_cover_date == current_target_date
     )
-    if terminal_local_eligible:
+    if terminal_local_eligible and not qualified_only:
         outcome["dedup_reason"] = "near_duplicate_terminal_local_allowed"
         outcome["terminal_local_relaxation"] = {
             "used": True,
@@ -1245,7 +1252,7 @@ def execute_image_delivery(
         )
         return _publish_local_cover()
 
-    blocker = "terminal_local_requirements_not_met"
+    blocker = "qualified_photo_duplicate" if qualified_only else "terminal_local_requirements_not_met"
     if any(item.get("reason") == "exact_duplicate" for item in local_dedup_results):
         blocker = "exact_duplicate_forbidden"
     elif any(
@@ -1331,6 +1338,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--prompt-metadata-file", default="image_prompt_metadata.json", help="Prompt/cover metadata JSON")
     parser.add_argument("--cover-path", default="outputs/kld_local_informative_cover.png", help="Local fallback PNG path")
     args = parser.parse_args(argv)
+    # Any actual send (including manual/test destinations) uses the same photo
+    # contract. Preserve AI/atlas generation for explicit local previews only.
+    args.qualified_photo_only = args.send_to_test
 
     visibility_context = _load_visibility_context_file(args.visibility_context_file)
     outcome = _base_outcome(post_type=args.post_type)

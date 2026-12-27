@@ -2178,74 +2178,8 @@ async def send_common_post(
         mode=mode,
     )
 
-    try:
-        effective_mode = (mode or os.getenv("POST_MODE") or os.getenv("MODE") or "evening").lower()
-    except Exception:
-        effective_mode = "evening"
-
-    kld_img_env = os.getenv("KLD_IMG_ENABLED", "1")
-    enable_img = kld_img_env.strip().lower() not in ("0", "false", "no", "off")
-
-    img_path: Optional[str] = None
-
-    if (
-        enable_img
-        and effective_mode.startswith("evening")
-        and generate_astro_image is not None
-        and build_kld_evening_prompt is not None
-    ):
-        try:
-            tz_obj = _as_tz(tz)
-            sea_pairs = _iter_city_pairs(sea_cities)
-            other_pairs = _iter_city_pairs(other_cities)
-            marine_mood, inland_mood, astro_mood_en = _build_kld_image_moods_for_evening(
-                tz_obj=tz_obj,
-                sea_pairs=sea_pairs,
-                other_pairs=other_pairs,
-            )
-            today = pendulum.today(tz_obj).add(days=DAY_OFFSET).date()
-            prompt, style_name = build_kld_evening_prompt(
-                date=today,
-                marine_mood=marine_mood,
-                inland_mood=inland_mood,
-                astro_mood_en=astro_mood_en,
-            )
-
-            img_dir = Path("kld_images")
-            img_dir.mkdir(parents=True, exist_ok=True)
-
-            safe_style = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(style_name) if style_name else "default")
-            img_file = img_dir / f"kld_evening_{today.isoformat()}_{safe_style}.jpg"
-
-            img_path = generate_astro_image(prompt, str(img_file))  # type: ignore[call-arg]
-        except Exception:
-            img_path = None
-
-    if img_path and Path(img_path).exists():
-        try:
-            await bot.send_message(
-                chat_id=chat_id,
-                text=msg,
-                parse_mode=constants.ParseMode.HTML,
-                disable_web_page_preview=True,
-            )
-        except Exception:
-            pass
-        try:
-            caption = (os.getenv("KLD_IMG_CAPTION") or "Визуальный вайб завтрашнего вечера над Балтикой🌊").strip()
-            if len(caption) > 900:
-                caption = caption[:900].rstrip() + "…"
-            with open(img_path, "rb") as f:
-                await bot.send_photo(
-                    chat_id=chat_id,
-                    photo=f,
-                    caption=caption,
-                    parse_mode=constants.ParseMode.HTML,
-                )
-            return
-        except Exception:
-            return
-
+    # Old direct image route has no qualified archive/receipt contract.
+    # The canonical image-first workflow is separate. Publish full text only.
     await bot.send_message(
         chat_id=chat_id,
         text=msg,
