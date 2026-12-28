@@ -15,11 +15,13 @@ import os
 import json
 import asyncio
 import html
+import re
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
 from collections import OrderedDict
 
 import pendulum
+from pendulum.tz.exceptions import TimezoneError
 from telegram import Bot, constants
 
 # ── настройки ──────────────────────────────────────────────────────────────
@@ -31,17 +33,9 @@ VOC_IMPORTANT_MIN_MINUTES = 180
 MAX_VOC_VISIBLE = 8
 MAX_RHYTHM_LINES = 5
 MOON_EMOJI = "🌙"
-MONTHLY_HASHTAGS = "#Калининград #лунный_календарь #астропогода #июль"
+MONTHLY_HASHTAGS = "#Калининград #лунный_календарь #астропогода"
 
-TOKEN = os.getenv("TELEGRAM_TOKEN_KLG", "")
-CHAT_ID = os.getenv("CHANNEL_ID_KLG", "")
-if not TOKEN or not CHAT_ID:
-    raise RuntimeError("TELEGRAM_TOKEN_KLG / CHANNEL_ID_KLG не заданы")
-
-try:
-    CHAT_ID_INT = int(CHAT_ID)
-except ValueError:
-    raise RuntimeError("CHANNEL_ID_KLG должен быть числом")
+# Credentials are required only by the actual sender, never by preparation.
 
 
 # ── helpers (общие) ────────────────────────────────────────────────────────
@@ -84,19 +78,35 @@ def _merge_intervals(
     return out
 
 
-def _parse_voc_entry_local(obj: Dict[str, Any]) -> Tuple[Optional[pendulum.DateTime], Optional[pendulum.DateTime]]:
-    """Парсинг дневного VoC из локальных строк 'DD.MM HH:mm' → pendulum в TZ."""
+def _month_voc_datetime(value: str, month_start: pendulum.DateTime) -> pendulum.DateTime:
+    """Legacy day/month strings are relative to the calendar, never runner year."""
+    if not isinstance(value, str):
+        raise ValueError("missing VoC date")
+    match = re.fullmatch(r"(\d{2})\.(\d{2}) (\d{2}):(\d{2})", value)
+    if match is None:
+        raise ValueError("invalid VoC date")
+    day, month, hour, minute = map(int, match.groups())
+    candidates = (month_start.subtract(months=1), month_start, month_start.add(months=1))
+    matches = [candidate for candidate in candidates if candidate.month == month]
+    if len(matches) != 1:
+        raise ValueError("VoC date outside neighboring months")
+    return pendulum.datetime(matches[0].year, month, day, hour, minute, tz=TZ,
+                             raise_on_unknown_times=True)
+
+
+def _parse_voc_entry_local(obj: Dict[str, Any], month_start: pendulum.DateTime) -> Tuple[Optional[pendulum.DateTime], Optional[pendulum.DateTime]]:
     if not obj or not obj.get("start") or not obj.get("end"):
         return None, None
     try:
-        s = pendulum.from_format(obj["start"], "DD.MM HH:mm", tz=TZ)
-        e = pendulum.from_format(obj["end"],   "DD.MM HH:mm", tz=TZ)
-    except Exception:
+        s = _month_voc_datetime(obj["start"], month_start)
+        e = _month_voc_datetime(obj["end"], month_start)
+    except TimezoneError:
+        raise  # An ambiguous/nonexistent source time must not become reassuring omission.
+    except (ValueError, TypeError, KeyError):
         return None, None
     if e <= s:
         return None, None
     return s, e
-
 
 def _format_voc_interval(start: pendulum.DateTime, end: pendulum.DateTime) -> str:
     """
@@ -128,9 +138,13 @@ def load_calendar(src: Any = None
     else:
         obj = src  # уже dict
 
+    # Determine the year/month from the source calendar itself before parsing VoC.
+    raw_days = obj["days"] if isinstance(obj, dict) and "days" in obj else obj
+    days_map: OrderedDict[str, Dict[str, Any]] = OrderedDict(sorted(raw_days.items()))
+    y, m = map(int, next(iter(days_map.keys())).split("-")[:2])
+    month_start = pendulum.datetime(y, m, 1, 0, 0, tz=TZ)
     # Новый формат
     if isinstance(obj, dict) and "days" in obj:
-        days_map: OrderedDict[str, Dict[str, Any]] = OrderedDict(sorted(obj["days"].items()))
         first_day = next(iter(days_map.values()), {})
         cats = first_day.get("favorable_days") or {}
 
@@ -138,10 +152,12 @@ def load_calendar(src: Any = None
         voc_list: List[Tuple[pendulum.DateTime, pendulum.DateTime]] = []
         for it in obj.get("month_voc") or []:
             try:
-                s = pendulum.from_format(it["start"], "DD.MM HH:mm", tz=TZ)
-                e = pendulum.from_format(it["end"],   "DD.MM HH:mm", tz=TZ)
+                s = _month_voc_datetime(it["start"], month_start)
+                e = _month_voc_datetime(it["end"], month_start)
                 if e > s:
                     voc_list.append((s, e))
+            except TimezoneError:
+                raise  # The source must qualify the DST occurrence before publishing.
             except Exception:
                 continue
 
@@ -149,27 +165,24 @@ def load_calendar(src: Any = None
         if not voc_list:
             pieces: List[Tuple[pendulum.DateTime, pendulum.DateTime]] = []
             for rec in days_map.values():
-                s, e = _parse_voc_entry_local(rec.get("void_of_course"))
+                s, e = _parse_voc_entry_local(rec.get("void_of_course"), month_start)
                 if s and e:
                     pieces.append((s, e))
             voc_list = _merge_intervals(pieces)
 
     # Старый формат
     else:
-        days_map = OrderedDict(sorted(obj.items()))
         first_day = next(iter(days_map.values()), {})
         cats = first_day.get("favorable_days") or {}
 
         pieces: List[Tuple[pendulum.DateTime, pendulum.DateTime]] = []
         for rec in days_map.values():
-            s, e = _parse_voc_entry_local(rec.get("void_of_course"))
+            s, e = _parse_voc_entry_local(rec.get("void_of_course"), month_start)
             if s and e:
                 pieces.append((s, e))
         voc_list = _merge_intervals(pieces)
 
     # Обрежем интервалы VoC рамками месяца на всякий случай
-    y, m = map(int, next(iter(days_map.keys())).split("-")[:2])
-    month_start = pendulum.datetime(y, m, 1, 0, 0, tz=TZ)
     month_end   = month_start.end_of("month")
     clipped: List[Tuple[pendulum.DateTime, pendulum.DateTime]] = []
     for s, e in voc_list:
@@ -437,7 +450,7 @@ def build_message(days_map: Dict[str, Any],
         "✅ Лучшие дни месяца\n" + build_best_days_block(cats),
         "⚠️ Осторожнее\n" + build_caution_block(cats),
         build_voc_block(month_voc),
-        MONTHLY_HASHTAGS,
+        MONTHLY_HASHTAGS + " #" + ("январь", "февраль", "март", "апрель", "май", "июнь", "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь")[first_day.month - 1],
     ]
     return "\n\n".join(part for part in parts if part).strip()
 
@@ -445,6 +458,14 @@ def build_message(days_map: Dict[str, Any],
 # ── main ──────────────────────────────────────────────────────────────────
 
 async def main():
+    token = os.getenv("TELEGRAM_TOKEN_KLG", "")
+    chat_id = os.getenv("CHANNEL_ID_KLG", "")
+    if not token or not chat_id:
+        raise RuntimeError("TELEGRAM_TOKEN_KLG / CHANNEL_ID_KLG не заданы")
+    try:
+        chat_id_int = int(chat_id)
+    except ValueError:
+        raise RuntimeError("CHANNEL_ID_KLG должен быть числом")
     # читаем lunar_calendar.json
     raw = Path(CAL_FILE).read_text("utf-8")
     obj = json.loads(raw)
@@ -454,9 +475,9 @@ async def main():
 
     text = build_message(days_map, month_voc, cats)
 
-    bot = Bot(TOKEN)
+    bot = Bot(token)
     await bot.send_message(
-        chat_id=CHAT_ID_INT,
+        chat_id=chat_id_int,
         text=text,
         parse_mode=constants.ParseMode.HTML,
         disable_web_page_preview=True
