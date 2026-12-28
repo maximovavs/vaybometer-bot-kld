@@ -178,6 +178,36 @@ def monthly_calendar_accepts_load_calendar_output_shape() -> None:
     assert "⚫️ VoC — важные окна" in text
 
 
+def monthly_calendar_uses_artifact_year_not_runner_year() -> None:
+    days = OrderedDict((f"2027-01-{i:02d}", _day(i, "Новолуние", "🌑 Новолуние", "Овен")) for i in range(1, 32))
+    source = {"days": days, "month_voc": [
+        {"start": "31.12 23:00", "end": "01.01 01:00"},
+        {"start": "02.01 08:00", "end": "02.01 09:00"},
+        {"start": "31.01 23:00", "end": "01.02 01:00"},
+        {"start": "31.10 22:00", "end": "01.11 01:00"},
+    ]}
+    mapped, voc, cats = load_calendar(source)
+    assert len(voc) == 3, voc
+    assert all(start.year == 2027 and start.month == 1 for start, end in voc), voc
+    assert voc[0][0] == pendulum.datetime(2027, 1, 1, 0, 0, tz=TZ)
+    assert voc[0][1] == pendulum.datetime(2027, 1, 1, 1, 0, tz=TZ)
+    assert voc[1][0] == pendulum.datetime(2027, 1, 2, 8, 0, tz=TZ)
+    assert voc[-1][1].year == 2027 and voc[-1][1].month == 1
+    assert build_message(mapped, voc, cats).splitlines()[-1].endswith("#январь")
+    # Old/daily fallback format must use the same explicit artifact year.
+    days["2027-01-01"]["void_of_course"] = {"start": "31.12 23:00", "end": "01.01 01:00"}
+    assert load_calendar(days)[1] == [voc[0]]
+    # Ambiguous spring-transition local timestamps must not produce reassuring output.
+    from pendulum.tz.exceptions import TimezoneError
+    bad = {"days": {"2027-03-28": {}}, "month_voc": [{"start":"28.03 03:30", "end":"28.03 05:00"}]}
+    try:
+        load_calendar(bad)
+    except TimezoneError:
+        pass
+    else:
+        raise AssertionError("nonexistent local DST time must fail closed")
+
+
 def main() -> None:
     checks = (
         monthly_calendar_has_new_readable_structure,
@@ -188,6 +218,7 @@ def main() -> None:
         monthly_calendar_limits_visible_voc_windows,
         monthly_calendar_output_is_html_parseable,
         monthly_calendar_accepts_load_calendar_output_shape,
+        monthly_calendar_uses_artifact_year_not_runner_year,
     )
     for check in checks:
         check()
