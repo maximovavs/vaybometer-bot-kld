@@ -1341,7 +1341,8 @@ def curated_overlay_safe_zones_cover_all_assets() -> None:
         "slush": (1, "morning", 2, 0, "снег и дождь", 4, 7),
         "strong_wind": (4, "morning", 10, 6, "сильный ветер", 10, 14),
         "windy_autumn": (10, "morning", 11, 7, "сильный ветер", 10, 14),
-        "winter_overcast": (1, "morning", 4, 2, "пасмурно", 3, 5),
+        "winter_overcast": (1, "evening", 4, 2, "пасмурно", 3, 5),
+        "winter_overcast_landmark": (1, "morning", 4, 2, "пасмурно", 3, 5),
         "winter_partly_cloudy": (12, "morning", 6, 3, "переменная облачность", 3, 7),
         "night": (9, "evening", 12, 8, "ясно; ночь", 3, 5),
     }

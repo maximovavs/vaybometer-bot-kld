@@ -228,6 +228,40 @@ def scenario_for_metadata(
         if sunset_scene:
             return "frost_evening"
         return "frost"
+    # The reviewed, snow-free Dona Tower photograph is a seasonal archive
+    # illustration, not observed weather. Reserve it for confirmed dry,
+    # non-hazard daytime winter cloudiness; never weaken the existing
+    # special weather priority or infer calm conditions from absent data.
+    if (
+        cloudy and weather.get("weather_main") == "cloudy"
+        and re.search(
+            r"(?im)^(?:Погода:\s*)?(?:🏙️?\s*)?Калининград\s*[:—–-][^\n]*•\s*"
+            r"(?:☁️?\s*)?(?:облачно|пасмурно)\s*(?:•|$)",
+            source_text,
+        )
+        and mode == "morning" and period in {"", "day", "daylight", "morning"}
+        and month in {12, 1, 2, 3}
+        and weather.get("precipitation_display") == "none"
+        and not any(weather.get(flag) for flag in (
+            "hazard_reasons", "wind_hazard", "rain", "drizzle", "snow",
+            "fog", "dust", "dust_haze", "thunderstorm", "freezing_rain",
+            "storm", "storm_gust", "mixed_visibility", "reduced_visibility",
+        ))
+        and "погодные данные неполные" not in source_text.casefold()
+        and "⚠" not in source_text
+        and all(type(value) in (int, float) and 0 < value < math.inf
+                for value in (temp_max, temp_min))
+        and type(values.get("wind_mps")) in (int, float)
+        and 0 <= values["wind_mps"] < 10
+        and type(values.get("gust_mps")) in (int, float)
+        and values["wind_mps"] <= values["gust_mps"] < 12
+    ):
+        try:
+            datetime.strptime(str(metadata.get("date") or ""), "%d.%m.%Y")
+        except ValueError:
+            pass
+        else:
+            return "winter_overcast_landmark"
     if cloudy and month in {12, 1, 2, 3}:
         return "winter_overcast"
     if cloudy:

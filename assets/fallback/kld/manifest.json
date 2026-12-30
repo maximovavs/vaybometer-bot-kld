@@ -244,7 +244,8 @@
     "kld_frost_01",
     "kld_slush_01",
     "kld_winter_clear_01",
-    "kld_kant_cathedral_winter_mixed_01"
+    "kld_kant_cathedral_winter_mixed_01",
+    "kld_dona_tower_winter_cloudy_01"
   ],
   "scenario_pools": {
     "clear": [
@@ -287,6 +288,9 @@
     ],
     "windy_autumn": [
       "kld_windy_autumn_01"
+    ],
+    "winter_overcast_landmark": [
+      "kld_dona_tower_winter_cloudy_01"
     ],
     "winter_overcast": [
       "kld_winter_overcast_01"
@@ -409,6 +413,13 @@
       "facts_panel": [36, 872, 715, 1218],
       "facts_safe": [78, 918, 670, 1178]
     },
+    "kld_dona_tower_winter_cloudy_01": {
+      "title_panel": [0, 141, 1080, 253],
+      "title_safe": [46, 148, 859, 213],
+      "date_safe": [905, 153, 1034, 224],
+      "facts_panel": [0, 910, 1080, 1230],
+      "facts_safe": [50, 935, 1030, 1106]
+    },
     "kld_kant_cathedral_winter_mixed_01": {
       "title_panel": [0, 141, 1080, 253],
       "title_safe": [46, 148, 859, 213],
@@ -423,6 +434,21 @@
   "rotation_rule": "eligible pool -> deterministic asset -> existing perceptual dedup",
   "atlas_lossless": true,
   "archive_assets": {
+    "kld_dona_tower_winter_cloudy_01": {
+      "file": "kld_dona_tower_winter_cloudy_01.jpg",
+      "sha256": "2b7069d390958439d812eb46ea230f2304eb97d638ee58543a8bcfb47970f7f9",
+      "reviewed_parent_sha256": "9765dc937380674e04ded95bb46ea2792f5b56763167749f658c37e014e67961",
+      "reviewed_parent": "assets/weekly/kld/kld_winter_dona_tower.jpg",
+      "title": "Башня Дона (музей янтаря), Калининград",
+      "author": "Рина Мороз",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "source_url": "https://commons.wikimedia.org/wiki/File:Башня_Дона_(музей_янтаря)_-_Калининград_-_январь_2025г.jpg",
+      "capture_date": "2025-01",
+      "changes": "Масштабирование ранее кадрированного и лицензированного архивного фото из weekly/kld (1360×1700 → 1080×1350); прогнозный текст и атрибуция поверх. Адаптация распространяется под CC BY-SA 4.0.",
+      "on_image_label": "Архивное фото: Рина Мороз · CC BY-SA 4.0",
+      "on_image_adaptation": "Башня Дона · иллюстрация, не снимок дня"
+    },
     "kld_kant_cathedral_winter_mixed_01": {
       "file": "kld_kant_cathedral_winter_mixed_01.jpg",
       "sha256": "dfe575b0dfafef4197ee4588a9219fd3915538ff5516d195c9ad4208f8c0fba4",
