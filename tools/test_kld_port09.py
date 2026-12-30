@@ -9,6 +9,8 @@ from PIL import Image, ImageDraw
 import weekly_cover
 import weekly_photo_cover as cover
 import send_weekly_forecast as publisher
+# Keep the new archive regressions in the existing offline PORT-09 CI entry.
+from tools.test_kld_winter_landmark import WinterLandmark
 
 WEEK=date(2026,12,28)
 TEXT="""🗓 Вайб недели: 28 декабря–03 января

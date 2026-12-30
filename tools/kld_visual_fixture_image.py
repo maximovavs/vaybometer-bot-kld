@@ -1086,8 +1086,10 @@ def execute_image_delivery(
         selected_cover = outcome.get("cover_metadata")
         if isinstance(selected_cover, Mapping):
             cover_history_metadata["archive_credit_required"] = (
-                selected_cover.get("curated_scenario") == "winter_partly_cloudy"
-                or selected_cover.get("curated_asset_id") == "kld_kant_cathedral_winter_mixed_01"
+                selected_cover.get("curated_scenario") in {"winter_partly_cloudy", "winter_overcast_landmark"}
+                or selected_cover.get("curated_asset_id") in {
+                    "kld_kant_cathedral_winter_mixed_01", "kld_dona_tower_winter_cloudy_01"
+                }
             )
             if "archive_attribution" in selected_cover:
                 cover_history_metadata["archive_attribution"] = selected_cover["archive_attribution"]

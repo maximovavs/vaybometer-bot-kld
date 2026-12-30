@@ -149,6 +149,17 @@ class CuratedWeatherTruth(unittest.TestCase):
                 self.assertEqual(curated.select_asset(meta, post_type=mode, source_text=text), (scenario, ordered[0], pool))
                 self.assertEqual(meta, before)
                 covered.add(scenario)
+        # The additional archive route requires real extracted wind and gusts
+        # rather than the deliberately incomplete scenario metadata above.
+        from kld_informative_cover import extract_kld_cover_facts
+        from tools.test_kld_winter_landmark import CLOUDY
+        meta = extract_kld_cover_facts(CLOUDY, post_type="morning")
+        scenario, candidates, pool = curated.ordered_asset_candidates(
+            meta, post_type="morning", source_text=CLOUDY)
+        self.assertEqual((scenario, candidates, pool),
+                         ("winter_overcast_landmark", ("kld_dona_tower_winter_cloudy_01",),
+                          ("kld_dona_tower_winter_cloudy_01",)))
+        covered.add(scenario)
         self.assertEqual(covered, set(curated._SCENARIO_POOLS))
 
     def test_typed_hazards_and_fog_still_precede_unknown(self):
