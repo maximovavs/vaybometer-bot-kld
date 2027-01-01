@@ -160,6 +160,14 @@ class CuratedWeatherTruth(unittest.TestCase):
                          ("winter_overcast_landmark", ("kld_dona_tower_winter_cloudy_01",),
                           ("kld_dona_tower_winter_cloudy_01",)))
         covered.add(scenario)
+        from tools.test_kld_winter_drizzle_landmark import DRIZZLE
+        meta = extract_kld_cover_facts(DRIZZLE, post_type="evening")
+        scenario, candidates, pool = curated.ordered_asset_candidates(
+            meta, post_type="evening", source_text=DRIZZLE)
+        self.assertEqual((scenario, candidates, pool),
+                         ("winter_drizzle_landmark", ("kld_kant_island_winter_evening_01",),
+                          ("kld_kant_island_winter_evening_01",)))
+        covered.add(scenario)
         self.assertEqual(covered, set(curated._SCENARIO_POOLS))
 
     def test_typed_hazards_and_fog_still_precede_unknown(self):

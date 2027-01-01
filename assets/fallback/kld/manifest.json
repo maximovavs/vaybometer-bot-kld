@@ -245,7 +245,8 @@
     "kld_slush_01",
     "kld_winter_clear_01",
     "kld_kant_cathedral_winter_mixed_01",
-    "kld_dona_tower_winter_cloudy_01"
+    "kld_dona_tower_winter_cloudy_01",
+    "kld_kant_island_winter_evening_01"
   ],
   "scenario_pools": {
     "clear": [
@@ -301,7 +302,8 @@
     "winter_clear": [
       "kld_winter_clear_01"
     ],
-    "winter_partly_cloudy": ["kld_kant_cathedral_winter_mixed_01"]
+    "winter_partly_cloudy": ["kld_kant_cathedral_winter_mixed_01"],
+    "winter_drizzle_landmark": ["kld_kant_island_winter_evening_01"]
   },
   "overlay_geometry": {
     "kld_clear_01": {
@@ -420,6 +422,13 @@
       "facts_panel": [0, 910, 1080, 1230],
       "facts_safe": [50, 935, 1030, 1106]
     },
+    "kld_kant_island_winter_evening_01": {
+      "title_panel": [0, 141, 1080, 253],
+      "title_safe": [46, 148, 859, 213],
+      "date_safe": [905, 153, 1034, 224],
+      "facts_panel": [0, 910, 1080, 1230],
+      "facts_safe": [50, 935, 1030, 1106]
+    },
     "kld_kant_cathedral_winter_mixed_01": {
       "title_panel": [0, 141, 1080, 253],
       "title_safe": [46, 148, 859, 213],
@@ -434,6 +443,20 @@
   "rotation_rule": "eligible pool -> deterministic asset -> existing perceptual dedup",
   "atlas_lossless": true,
   "archive_assets": {
+    "kld_kant_island_winter_evening_01": {
+      "file": "kld_kant_island_winter_evening_01.jpg",
+      "sha256": "bd7cc18c8ffd4f73544a73c539897516605403fc2bad25f7403413ec39a0ed53",
+      "original_sha256": "12a277a74c48f9794472ab8c75e30050b35bdce137ac4a2047eeb52f8758149b",
+      "title": "Преголя, остров Канта и Кафедральный собор вечером",
+      "author": "Vasilii Martynov",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "source_url": "https://commons.wikimedia.org/wiki/File:Kaliningrad,_Russia,_Pregolya_River,_Kant_Island_and_the_Cathedral_at_night.jpg",
+      "capture_date": "2020-12-25",
+      "changes": "Кадрирование (2912, 0, 6240, 4160), масштабирование 1080×1350, затемнение зон и наложение прогнозного текста. Адаптация CC BY-SA 4.0. Иллюстрация, не снимок дня; дождь при съёмке не подтверждён.",
+      "on_image_label": "Архивное фото: Vasilii Martynov · CC BY-SA 4.0",
+      "on_image_adaptation": "Остров Канта · иллюстрация, не снимок дня"
+    },
     "kld_dona_tower_winter_cloudy_01": {
       "file": "kld_dona_tower_winter_cloudy_01.jpg",
       "sha256": "2b7069d390958439d812eb46ea230f2304eb97d638ee58543a8bcfb47970f7f9",
