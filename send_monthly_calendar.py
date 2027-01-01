@@ -224,7 +224,7 @@ def _phase_kind(rec: Dict[str, Any]) -> str:
         return "full"
     if "нов" in text or "🌑" in text:
         return "new"
-    if any(x in text for x in ("раст", "серп", "первая четверть", "🌒", "🌓", "🌔")):
+    if any(x in text for x in ("раст", "первая четверть", "🌒", "🌓", "🌔")):
         return "waxing"
     if any(x in text for x in ("убыв", "последняя четверть", "🌖", "🌗", "🌘")):
         return "waning"

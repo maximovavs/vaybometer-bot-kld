@@ -26,7 +26,7 @@ telegram_stub.constants = types.SimpleNamespace(ParseMode=types.SimpleNamespace(
 sys.modules.setdefault("telegram", telegram_stub)
 
 import pendulum  # noqa: E402
-from send_monthly_calendar import TZ, build_message, load_calendar  # noqa: E402
+from send_monthly_calendar import TZ, _phase_kind, build_message, load_calendar  # noqa: E402
 
 
 def _day(day: int, phase_name: str, phase: str, sign: str) -> dict:
@@ -208,6 +208,49 @@ def monthly_calendar_uses_artifact_year_not_runner_year() -> None:
         raise AssertionError("nonexistent local DST time must fail closed")
 
 
+def monthly_calendar_phase_direction_requires_directional_evidence() -> None:
+    # The word «серп» alone does not distinguish waxing from waning.
+    for name, phase, expected in (
+        ("Убывающий серп", "🌘 Убывающий серп , Весы", "waning"),
+        ("Убывающий серп", "", "waning"),
+        ("", "🌘 серп", "waning"),
+        ("Растущий серп", "🌒 Растущий серп Водолей", "waxing"),
+        ("Растущий серп", "", "waxing"),
+        ("", "🌒 серп", "waxing"),
+        ("Серп", "серп", "other"),
+        ("", "", "other"),
+        ("Последняя четверть", "🌗 Последняя четверть", "waning"),
+        ("Первая четверть", "🌓 Первая четверть", "waxing"),
+        ("Убывающая Луна", "🌖 Убывающая Луна", "waning"),
+        ("Растущая Луна", "🌔 Растущая Луна", "waxing"),
+        ("Полнолуние", "🌕 Полнолуние", "full"),
+        ("Новолуние", "🌑 Новолуние", "new"),
+    ):
+        assert _phase_kind({"phase_name": name, "phase": phase}) == expected, (name, phase, expected)
+
+
+def monthly_calendar_january_waning_crescent_is_not_waxing() -> None:
+    # Reproduction from natural January 2027 artifacts: both regions have
+    # waning crescent on Jan 2–5; the KLD artifact also has it on Jan 1.
+    days = OrderedDict()
+    days["2027-01-01"] = _day(1, "Последняя четверть", "🌗 Последняя четверть Весы", "Весы")
+    for i, sign in ((2, "Скорпион"), (3, "Скорпион"), (4, "Стрелец"), (5, "Стрелец")):
+        days[f"2027-01-{i:02d}"] = _day(i, "Убывающий серп", f"🌘 Убывающий серп {sign}", sign)
+    for i in range(6, 10):
+        days[f"2027-01-{i:02d}"] = _day(i, "Новолуние", "🌑 Новолуние", "Козерог")
+    days["2027-01-10"] = _day(10, "Растущий серп", "🌒 Растущий серп Водолей", "Водолей")
+    for first_name, first_phase in (("Последняя четверть", "🌗 Последняя четверть Весы"),
+                                     ("Убывающий серп", "🌘 Убывающий серп , Весы")):
+        days["2027-01-01"] = _day(1, first_name, first_phase, "Весы")
+        text = build_message(days, [], {})
+        assert "01–05.01 — убывающая луна" in text, text
+        assert "🌘 Убывание Луны: 01–05.01" in text, text
+        assert "🌑 Новолуние: 06–09.01" in text, text
+        assert "🌓 Рост Луны: 10.01" in text, text
+        assert "02–05.01 — растущая луна" not in text
+        assert "01–05.01 — растущая луна" not in text
+
+
 def main() -> None:
     checks = (
         monthly_calendar_has_new_readable_structure,
@@ -219,6 +262,8 @@ def main() -> None:
         monthly_calendar_output_is_html_parseable,
         monthly_calendar_accepts_load_calendar_output_shape,
         monthly_calendar_uses_artifact_year_not_runner_year,
+        monthly_calendar_phase_direction_requires_directional_evidence,
+        monthly_calendar_january_waning_crescent_is_not_waxing,
     )
     for check in checks:
         check()
