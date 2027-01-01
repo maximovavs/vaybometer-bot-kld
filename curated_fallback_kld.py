@@ -192,6 +192,38 @@ def scenario_for_metadata(
         return "snow"
     if weather.get("fog"):
         return "fog"
+    # Winter landmark illustration for independently confirmed non-hazard drizzle.
+    # The archive is not a photograph of the forecast day's precipitation.
+    if (
+        mode == "evening" and month in {12, 1, 2, 3}
+        and display == "drizzle" and weather.get("drizzle") is True
+        and weather.get("actual_precipitation") is True
+        and weather.get("weather_main") == "drizzle"
+        and re.search(
+            r"(?im)^(?:Погода:\s*)?(?:🏙️?\s*)?Калининград\s*[:—–-][^\n]*•\s*"
+            r"(?:🌦️?\s*)?морось\s*(?:•|$)", source_text,
+        )
+        and not any(weather.get(flag) for flag in (
+            "hazard_reasons", "wind_hazard", "explicit_storm", "rain", "snow",
+            "fog", "dust", "dust_haze", "thunderstorm", "freezing_rain", "storm",
+            "storm_gust", "storm_badge", "severe_weather", "mixed_visibility",
+            "reduced_visibility",
+        ))
+        and "погодные данные неполные" not in source_text.casefold()
+        and "⚠" not in source_text
+        and all(type(value) in (int, float) and 0 < value < math.inf
+                for value in (temp_max, temp_min))
+        and type(values.get("wind_mps")) in (int, float)
+        and 0 <= values["wind_mps"] < 10
+        and type(values.get("gust_mps")) in (int, float)
+        and values["wind_mps"] <= values["gust_mps"] < 15
+    ):
+        try:
+            datetime.strptime(str(metadata.get("date") or ""), "%d.%m.%Y")
+        except ValueError:
+            pass
+        else:
+            return "winter_drizzle_landmark"
     if display in {"rain", "rain_and_drizzle", "drizzle", "precipitation"}:
         return "rain_evening" if mode == "evening" else "rain_day"
     if weather.get("mixed_visibility") or weather.get("reduced_visibility"):
